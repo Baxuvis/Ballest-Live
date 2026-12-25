@@ -89,21 +89,9 @@ The host picks the number of rounds: `3`, `5` (default) or `7`.
 
 ## Workshop picker
 
-- **Installed Workshop Maps** lists the maps from `workshop_installed.txt` in pages of 50, with a **search** box that filters by map name.
 - Hovering a row shows its map title and preview picture at the top of the picker (pictures are cached once loaded).
-- If no installed list is present, the picker falls back to Steam's own lists: your **subscribed** maps, then **played**, then **favorited** (paginated). Search is available for the installed list.
+- If no installed list is present, the picker falls back to Steam's own lists: your **subscribed** maps, then **played**, then **favorited** (paginated).
 - Picking a row selects it for the lobby; the selected track's picture is also shown on the main panel.
-
-## Updating the installed workshop map list
-
-The **Installed Workshop Maps** picker reads `workshop_installed.txt` from this plugin folder. That file is not shipped with the plugin; generate it once for your own PC:
-
-1. Double-click **`refresh_workshop_list.cmd`** in this folder. It finds your Steam library automatically (C: drive, A: drive, other drives, and Steam library folders) and rewrites `workshop_installed.txt`.
-2. In the Ballest Live workshop picker, click **Refresh** (or close and reopen the picker).
-
-Run that `.cmd` again whenever you install new workshop maps. The picker lists each map by its in-map title, falling back to the name after `&` in the `.ballmap` file if the title inside the map is missing or just says `Title`.
-
-> If you are only **joining** someone else's lobby, you do not need to run this at all - the host picks the map and your game downloads it automatically if needed.
 
 ## Files in this folder
 
@@ -111,9 +99,6 @@ Run that `.cmd` again whenever you install new workshop maps. The picker lists e
 |---|---|
 | `info.toml` | Plugin manifest (name, version, script entry point). |
 | `main.as` | AngelScript plugin: lobby, modes, voting, replays, map selection, live ball drawing. |
-| `refresh_workshop_list.cmd` | Double-click helper that runs the PowerShell scanner. |
-| `refresh_workshop_list.ps1` | Scans Steam workshop folders for app 3339810 and writes `workshop_installed.txt`. |
-| `workshop_installed.txt` | Not shipped. Created by `refresh_workshop_list.cmd` on your PC: your installed workshop map list (`id<TAB>title`). |
 | `LICENSE` | Plugin license. |
 
 ## Notes and limits
@@ -129,8 +114,7 @@ Run that `.cmd` again whenever you install new workshop maps. The picker lists e
 - **The timer or round does not start** - the host must press **Play** in the game on the start screen. The HUD shows "You press Play to start the clock" (Competitive) or "You press Play to start" (Elimination) until then.
 - **A friend is in the lobby but I don't see their ball** - both of you must be in the same track/map, and the friend must have the plugin running (their name appears in the lobby roster). Their ball appears when they are on the track.
 - **Find Friends' Lobbies shows nothing** - make sure the host created a lobby, you are Steam friends, and your Steam status allows invites; otherwise use **Invite Friend** or the `FGL1:...` code.
-- **Invite Friend doesn't open a Steam window** - that button asks Steam to open its overlay invite dialog, which needs the Steam in-game overlay (Shift+Tab) to be working for Ballest. If the overlay doesn't show in this game, Ballest Live also copies the `FGL1:...` invite code to your clipboard when you click Invite Friend; send that code to your friend, or use Steam's own Friends list > Invite to Game. Friends can also join from **Find Friends' Lobbies**.
-- **Workshop picker says 0 maps** - run `refresh_workshop_list.cmd` in this folder, then press **Refresh** in the picker. With no installed list it tries your Steam workshop lists instead.
+- **Invite Friend doesn't open a Steam window** - that button asks Steam to open its overlay invite dialog, which needs the Steam in-game overlay (Shift+Tab) to be working for Ballest. If the overlay doesn't show in this game, Ballest Live also copies the `FGL1:...` invite code to your clipboard when you click Invite Friend; send that code to your friend, or use Steam's own Friends list > Invite to Game. Friends can also join from **Find Friends' Lobbies**
 - **Workshop previews stay empty** - preview pictures are downloaded from Steam and cached; the first hover of a map can take a moment. Installed maps need Steam to be running.
 - **A player was eliminated unexpectedly in Elimination** - falling, Backspace/R before the first checkpoint and R respawns at a checkpoint all count as losing your life for the match. Checkpoints themselves are safe to touch.
 - **After editing the plugin files by hand**, restart the game; folders edited outside the in-game manager are loaded at game start.
