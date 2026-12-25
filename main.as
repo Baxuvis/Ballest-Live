@@ -334,6 +334,9 @@ string OfficialLabel(const string &in id) {
 
 void PublishTrack() {
     if (!Hosting()) return;
+    Together::SetLobbyData("ct", "1");
+    Together::SetLobbyData("addr", Together::OwnAddress());
+    Together::SetLobbyData("vis", "code");
     Together::SetLobbyData("fg", "1");
     Together::SetLobbyData("fg_v", VERSION);
     Together::SetLobbyData("fg_host", Together::OwnName());
@@ -949,7 +952,7 @@ void HandleUiInput(double now) {
     string state = Together::LobbyState();
     bool trying = state == "creating" || state == "joining";
     if (createButton.Clicked() && !InLobby() && !trying) {
-        Together::CreateLobby(Together::Friends, 16);
+        Together::CreateLobby(Together::Code, 16);
         Notice("Creating Steam lobby...");
     }
     if (inviteButton.Clicked() && Hosting()) {
