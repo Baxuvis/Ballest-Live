@@ -1,6 +1,8 @@
 # Ballest Live
 
-A Ballest plugin that opens a Steam friends lobby, lets the host pick a track, and pulls everyone in the lobby into that same track. Friends currently on the same track appear as coloured glowing balls with their name tag and a short trail, in real time — like a live version of The Tower's friend balls, on any official or workshop track.
+A Ballest plugin that opens a Steam code lobby, lets the host pick a track, and pulls everyone in the lobby into that same track. Players currently on the same track appear as coloured glowing balls with their name tag and a short trail, in real time — like a live version of The Tower's friend balls, on any official or workshop track.
+
+The lobby is **code-only**: anyone with the `FGL1:...` code can join, whether or not you are Steam friends. Steam friends can also join through the Steam invite or from **Find Friends' Lobbies**.
 
 No game files are modified. Everything lives in this plugin folder and can be removed at any time.
 
@@ -9,7 +11,7 @@ No game files are modified. Everything lives in this plugin folder and can be re
 - **Ballest of Them All** on Steam.
 - The **Ballest Plugin Manager** (the plugin host, `version.dll` in the game's `Ballest\Binaries\Win64` folder). Download/install from:
   https://github.com/AnythingGoes-ballest/ballest-plugin-manager
-- **Everyone in the lobby needs this Ballest Live plugin installed** (host and friends) and should use the same plugin version.
+- **Everyone in the lobby needs this Ballest Live plugin installed** (host and everyone joining) and should use the same plugin version. You do **not** need to be Steam friends if you have the invite code.
 - Host must be running host **0.40.2 or newer**.
 
 ## Installation
@@ -28,12 +30,11 @@ No game files are modified. Everything lives in this plugin folder and can be re
 
 ## Playing with friends
 
-1. One player clicks **Host Lobby**.
-2. Click **Invite Friend** (opens Steam's invite dialog) or **Copy Invite Code** and send the `FGL1:...` code to your friend.
-3. Your friend opens Ballest Live and either:
-   - accepts the Steam invite, or
-   - pastes the `FGL1:...` code into the invite box and clicks **Join Lobby**, or
-   - clicks **Find Friends' Lobbies** and picks your lobby from the list.
+1. One player clicks **Host Lobby** — this creates a code-only Steam lobby.
+2. Click **Copy Invite Code** and send the `FGL1:...` code to anyone you want to join (Steam friends or not). **Invite Friend** also requests Steam's invite dialog and copies the code as a fallback.
+3. Each player opens Ballest Live and either:
+   - pastes the `FGL1:...` code into the invite box and clicks **Join Lobby** (works for non-friends too), or
+   - if you are Steam friends: accepts the Steam invite, or clicks **Find Friends' Lobbies** and picks your lobby from the list.
 4. When both are in the lobby, the host picks a track:
    - **Next Official Track** cycles through the game's own tracks.
    - **Installed Workshop Maps** opens a scrollable list of workshop maps installed on this PC (see below).
@@ -48,8 +49,6 @@ The host can pick another track and press Start again at any time to pull everyo
 ## Updating the installed workshop map list
 
 The **Installed Workshop Maps** picker reads `workshop_installed.txt` from this plugin folder. The included file was generated for the person who built the plugin — if you are setting this up on your own PC, generate your own list once:
-
-**The PowerShell script and Batch script are not required** for the plugin to work but this does create a convenient way to list all of your installed workshop maps.
 
 1. Double-click **`refresh_workshop_list.cmd`** in this folder. It finds your Steam library automatically (C: drive, A: drive, other drives, and Steam library folders) and rewrites `workshop_installed.txt`.
 2. In the Ballest Live workshop picker, click **Refresh** (or close and reopen the picker).
