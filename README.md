@@ -49,6 +49,8 @@ The host can pick another track and press Start again at any time to pull everyo
 
 The **Installed Workshop Maps** picker reads `workshop_installed.txt` from this plugin folder. The included file was generated for the person who built the plugin — if you are setting this up on your own PC, generate your own list once:
 
+The PowerShell script and Batch script are not required for the plugin to work but this does create a convenient way to list all of your installed workshop maps.
+
 1. Double-click **`refresh_workshop_list.cmd`** in this folder. It finds your Steam library automatically (C: drive, A: drive, other drives, and Steam library folders) and rewrites `workshop_installed.txt`.
 2. In the Ballest Live workshop picker, click **Refresh** (or close and reopen the picker).
 
