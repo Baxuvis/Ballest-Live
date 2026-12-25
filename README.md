@@ -1,6 +1,6 @@
 # Ballest Live
 
-## Experimental Pre-Release Builds (May have bugs) https://github.com/Baxuvis/Ballest-Live-Experimental
+Experimental Pre-Release Builds (May have bugs) https://github.com/Baxuvis/Ballest-Live-Experimental
 
 A Ballest plugin that opens a Steam code lobby, lets the host pick a track, and pulls everyone in the lobby into that same track. Players currently on the same track appear as coloured glowing balls with their name tag and a short trail, in real time — like a live version of The Tower's friend balls, on any official or workshop track.
 
