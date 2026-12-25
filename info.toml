@@ -1,0 +1,10 @@
+[meta]
+name = "Ballest Live"
+version = "0.2.0"
+author = "Baxuvis"
+description = "Steam friends lobby with live friend balls on the same track: host picks a track and pulls everyone in."
+min_host = "0.40.2"
+
+[script]
+timeout = 120
+files = ["main.as"]
