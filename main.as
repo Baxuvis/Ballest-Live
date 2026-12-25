@@ -1,16 +1,20 @@
-const string VERSION = "0.2.0";
+const string VERSION = "0.3.0";
 const string GAME_FONT = "/Game/UI/Fonts/CocogoosePro.CocogoosePro";
 const string LOBBY_MARK = "FG1";
 const string CODE_PREFIX = "FGL1:";
 const double TELEMETRY_INTERVAL = 0.135;
 const double MIN_SEND_GAP = 0.125;
 const double STALE_SECONDS = 1.8;
-const double READY_INTERVAL = 1.8;
-const int MAX_LABELS = 12;
+const int MAX_LABELS = 15;
 const int MAX_FOUND = 3;
 const int PHASE_LOBBY = 0;
 const int PHASE_LOADING = 1;
 const int PHASE_PLAYING = 2;
+const string MODE_CASUAL = "casual";
+const string MODE_COMPETITIVE = "competitive";
+const string MODE_ELIMINATION = "elimination";
+const int WORKSHOP_PAGE_SIZE = 50;
+const int MAX_BLOB = 1500000;
 
 UI::Window@ window;
 UI::FooterButton@ menuButton;
@@ -19,11 +23,24 @@ UI::Text@ statusText;
 UI::Text@ rosterText;
 UI::Text@ trackText;
 UI::Text@ detailText;
+UI::Text@ ruleText;
+UI::Text@ playlistText;
+UI::Image@ trackImage;
 UI::Button@ closeButton;
 UI::Button@ createButton;
 UI::Button@ inviteButton;
 UI::Button@ copyButton;
 UI::Button@ leaveButton;
+UI::Button@ modeCasualButton;
+UI::Button@ modeCompButton;
+UI::Button@ modeElimButton;
+array<UI::Button@> limitPresets;
+UI::TextInput@ limitInput;
+UI::Button@ limitApply;
+array<UI::Button@> roundsPresets;
+UI::Button@ addPlaylistButton;
+UI::Button@ clearPlaylistButton;
+UI::Button@ voteButton;
 UI::TextInput@ codeInput;
 UI::Button@ joinButton;
 UI::Button@ findButton;
@@ -34,27 +51,79 @@ UI::Button@ workshopListButton;
 UI::Button@ startButton;
 UI::Button@ continueButton;
 UI::Button@ backButton;
+UI::Button@ endRoundButton;
+
 UI::Window@ workshopWindow;
 UI::Text@ workshopPageText;
 UI::Button@ workshopPrevButton;
 UI::Button@ workshopNextButton;
 UI::Button@ workshopRefreshButton;
 UI::Button@ workshopCloseButton;
+UI::TextInput@ workshopSearchInput;
 int workshopView = -1;
 int workshopPage = 0;
 int workshopPages = 1;
 bool workshopListDirty = true;
+string lastWorkshopSearch = "";
 array<string> installedIds;
 array<string> installedTitles;
+array<string> steamIds;
+array<string> steamTitles;
+array<string> viewIds;
+array<string> viewTitles;
+bool usingSteamList = false;
+int steamTotal = 0;
+int steamPages = 1;
+int steamPage = 1;
+int steamQuery = -1;
+string steamListName = "";
+int fallbackIndex = 0;
 array<UI::Button@> pickerButtons;
 array<string> pickerIds;
 array<string> pickerTitles;
+UI::Image@ workshopPreviewImage;
+UI::Text@ workshopPreviewText;
+string workshopPreviewKey = "";
+string workshopPreviewPath = "";
+double lastWorkshopPreviewPoll = -100;
+int workshopDetailsQuery = -1;
+
+UI::Window@ voteWindow;
+UI::Text@ voteTitleText;
+UI::Text@ voteStatusText;
+array<UI::Button@> voteButtons;
+array<UI::Image@> voteImages;
+array<UI::Text@> voteCountTexts;
+array<string> voteImagePaths;
+UI::Button@ voteEndButton;
+array<string> hostCandKind;
+array<string> hostCandId;
+array<string> hostCandName;
+int hostCandCount = 0;
+array<int> hostVoteCounts;
+array<string> hostVoteVoterIds;
+string voteSeenNonce = "";
+string voteBuiltNonce = "";
+int voteStyledChoice = -2;
+double lastVoteImagePoll = -100;
+
+UI::Window@ resultsWindow;
+UI::Text@ resultsTitleText;
+UI::Text@ resultsBodyText;
+UI::Text@ resultsStatusText;
+UI::Button@ resultsReplayButton;
+UI::Button@ resultsVoteButton;
+UI::Button@ resultsNextButton;
+UI::Button@ resultsBackButton;
+
+UI::Window@ hudWindow;
+UI::Text@ hudTitleText;
+UI::Text@ hudBodyText;
 array<UI::Button@> foundButtons;
 array<UI::Window@> labelWindows;
 array<UI::Text@> labelTexts;
 array<int> labelColors;
 bool rosterChanged = true;
-const int WORKSHOP_PAGE_SIZE = 50;
 
 class FriendGhost {
     string id, name;
@@ -73,21 +142,33 @@ class FriendGhost {
     int state = 0;
     int cp = -1;
     int cpTotal = 0;
+    double bestTime = 0;
+    int roundStatus = 0;
+    bool elimOut = false;
     int ballId = 0;
     int trailId = 0;
     double lastTrail = -100;
     array<double> trail;
     string errNonce = "";
     string errText = "";
-    string readyNonce = "";
-    string readyHash = "";
-    double lastReadyAt = -100;
+}
+
+class ReplayBlob {
+    string id;
+    int total = 0;
+    string digest = "";
+    string data = "";
+    string json = "";
+    bool done = false;
+    double lastAt = -100;
 }
 
 array<FriendGhost@> ghosts;
 array<string> memberIds;
 array<string> memberNames;
+array<string> colorOrder;
 int lobbyMemberCount = 0;
+array<ReplayBlob@> blobs;
 
 string notice = "";
 double noticeUntil = 0;
@@ -96,7 +177,6 @@ double lastTelemetryAt = -100;
 int telemetrySeq = 0;
 double lastRosterAt = -100;
 double lastMembersSync = -100;
-double lastMembersRefresh = -100;
 string trackedLobbyId = "";
 
 string publishedBy = "";
@@ -113,7 +193,6 @@ int openingMapNumber = -1;
 double loadingSince = -1;
 double startedAt = -1;
 double phaseSeenAt = -100;
-double lastReadySent = -100;
 bool errorSent = false;
 string followNonce = "";
 string lastGuestPhase = "";
@@ -121,7 +200,6 @@ string lastGuestNonce = "";
 
 string myTrackKey = "";
 string myTrackHash = "";
-string lastTrackKey = "";
 
 double foundStartedAt = -1;
 array<string> foundIds;
@@ -131,6 +209,71 @@ string pendingWorkshopId = "";
 array<string> officialIds;
 bool officialLoaded = false;
 double menuExitSince = -1;
+
+string hostMode = MODE_CASUAL;
+int hostLimit = 300;
+int hostRounds = 5;
+string hostMatch = "idle";
+int hostRound = 0;
+bool hostElimRoundDone = false;
+string hostVote = "";
+double hostVoteEnd = -1;
+int hostVoteIdx = -1;
+
+string lastMatchStateSeen = "";
+bool matchRunning = false;
+double matchStartLocal = -100;
+double compDeadline = -100;
+double localBest = -1;
+int localRoundStatus = 0;
+bool localElimOut = false;
+bool localFinishedCaptured = false;
+bool hadRaceActive = false;
+int baselineFalls = 0;
+int baselineRestarts = 0;
+int baselineRespawns = 0;
+int baselineRunId = -1;
+string bestReplay = "";
+double resultsAt = -100;
+bool blobStartedThisMatch = false;
+
+string sendPacked = "";
+string sendDigest = "";
+int sendTotal = 0;
+int sendOffset = 0;
+bool sendingBlob = false;
+bool sendHeaderSent = false;
+bool sendEndSent = false;
+double lastBlobSendAt = -100;
+
+bool replayActive = false;
+double replayStartedAt = -100;
+double replayMaxDur = 0;
+array<int> replayBallIds;
+double lastReplayPoll = -100;
+
+array<string> playlistKind;
+array<string> playlistId;
+array<string> playlistName;
+
+string styledMode = "";
+int styledLimit = -1;
+int styledRounds = -1;
+string imageForKind = "";
+string imageForId = "";
+string imagePath = "";
+double lastImagePoll = -100;
+string lastHudText = "";
+int myVoteIndex = -1;
+string pendingVoteMsg = "";
+string endRoundLabel = "End Round";
+bool compFalseStart = false;
+int compCarryRun = -1;
+bool compGrace = false;
+int compGraceRun = -1;
+double pendingRaceActiveAt = -1;
+double compStartAt = -100;
+
 
 double Max(double a, double b) { return a > b ? a : b; }
 double Min(double a, double b) { return a < b ? a : b; }
@@ -149,6 +292,50 @@ string Shorten(const string &in s, int maxLength) {
     if (int(s.length()) <= maxLength) return s;
     if (maxLength <= 1) return "";
     return s.substr(0, maxLength - 1) + "~";
+}
+
+string Lower(const string &in s) {
+    string t = s;
+    for (uint i = 0; i < t.length(); i++)
+        if (t[i] >= 65 && t[i] <= 90) t[i] = t[i] + 32;
+    return t;
+}
+
+string ParseLobbyCode(const string &in raw) {
+    string s = Trim(raw);
+    if (s.length() >= CODE_PREFIX.length() && s.substr(0, CODE_PREFIX.length()) == CODE_PREFIX)
+        s = Trim(s.substr(CODE_PREFIX.length()));
+    if (s == "" || s.length() > 24 || s.findFirstNotOf("0123456789") >= 0) return "";
+    return s;
+}
+
+string ParseWorkshopId(const string &in raw) {
+    string s = Trim(raw);
+    if (s == "") return "";
+    int at = s.findFirst("id=");
+    if (at >= 0) s = s.substr(at + 3);
+    while (s.length() > 0 && s.substr(0, 1).findFirst("0123456789") < 0) s = s.substr(1);
+    string digits = "";
+    for (uint i = 0; i < s.length(); i++) {
+        string ch = s.substr(i, 1);
+        if ("0123456789".findFirst(ch) >= 0) digits += ch;
+        else break;
+    }
+    if (digits == "" || digits.length() > 20) return "";
+    return digits;
+}
+
+int LimitPresetValue(uint i) {
+    if (i == 0) return 180;
+    if (i == 1) return 300;
+    if (i == 2) return 600;
+    return 900;
+}
+
+int RoundsPresetValue(uint i) {
+    if (i == 0) return 3;
+    if (i == 1) return 5;
+    return 7;
 }
 
 bool InLobby() { return Together::LobbyState() == "in lobby"; }
@@ -171,6 +358,12 @@ void StylePanel(UI::Window@ panel, float x, float y) {
 void Highlight(UI::Button@ button) {
     button.SetBackground(0.75f, 1.0f, 0.0f, 1.0f);
     button.SetTextColor(0.02f, 0.025f, 0.02f, 1.0f);
+    button.SetCornerRadius(5);
+}
+
+void Secondary(UI::Button@ button) {
+    button.SetBackground(0.095f, 0.115f, 0.14f, 1.0f);
+    button.SetTextColor(0.90f, 0.92f, 0.95f, 1.0f);
     button.SetCornerRadius(5);
 }
 
@@ -207,7 +400,6 @@ int ColorIndex(const string &in id) {
     return h % 16;
 }
 
-array<string> colorOrder;
 int MemberColorIndex(const string &in id) {
     for (uint i = 0; i < colorOrder.length(); i++) {
         if (colorOrder[i] == id) return int(i) % 16;
@@ -218,6 +410,12 @@ int MemberColorIndex(const string &in id) {
 string TrackHash(const string &in key) {
     if (key == "") return "";
     return Data::Digest(key).substr(0, 12);
+}
+
+string TrackImagePath(const string &in kind, const string &in id) {
+    if (kind == "official") return Tracks::Image(id);
+    if (kind == "workshop") return Workshop::Image(id);
+    return "";
 }
 
 FriendGhost@ FindGhost(const string &in id) {
@@ -251,8 +449,8 @@ void ResetGhostVisual(FriendGhost@ g) {
     g.trackHash = "";
     g.errNonce = "";
     g.errText = "";
-    g.readyNonce = "";
-    g.readyHash = "";
+    g.bestTime = 0;
+    g.roundStatus = 0;
 }
 
 void ClearGhosts() {
@@ -313,6 +511,75 @@ void SendErr(const string &in nonce, const string &in reason) {
     SendRaw(LOBBY_MARK + "|E|" + nonce + "|" + safe);
 }
 
+string ActiveMode() {
+    if (Hosting()) return hostMode;
+    string m = Together::LobbyData("fg_mode");
+    return m == "" ? MODE_CASUAL : m;
+}
+
+int ActiveLimit() {
+    int v = 0;
+    if (Hosting()) v = hostLimit;
+    else v = int(parseInt(Together::LobbyData("fg_limit")));
+    if (v < 10 || v > 3600) v = 300;
+    return v;
+}
+
+int ActiveRounds() {
+    int v = 0;
+    if (Hosting()) v = hostRounds;
+    else v = int(parseInt(Together::LobbyData("fg_rounds")));
+    if (v < 1 || v > 20) v = 5;
+    return v;
+}
+
+string MatchState() {
+    if (Hosting()) return hostMatch;
+    string m = Together::LobbyData("fg_match");
+    return m == "" ? "idle" : m;
+}
+
+int ActiveRound() {
+    if (Hosting()) return hostRound;
+    int r = int(parseInt(Together::LobbyData("fg_round")));
+    return r < 0 ? 0 : r;
+}
+
+string VoteNonce() {
+    if (Hosting()) return hostVote;
+    return Together::LobbyData("fg_vote");
+}
+
+bool Voting() { return VoteNonce() != ""; }
+
+int CandCount() {
+    if (Hosting()) return hostCandCount;
+    int n = int(parseInt(Together::LobbyData("fg_candn")));
+    if (n < 0 || n > 3) n = 0;
+    return n;
+}
+
+string CandKind(int i) {
+    if (Hosting()) return i >= 0 && uint(i) < hostCandKind.length() ? hostCandKind[i] : "";
+    return Together::LobbyData("fg_cand" + i + "_kind");
+}
+
+string CandId(int i) {
+    if (Hosting()) return i >= 0 && uint(i) < hostCandId.length() ? hostCandId[i] : "";
+    return Together::LobbyData("fg_cand" + i + "_id");
+}
+
+string CandName(int i) {
+    if (Hosting()) return i >= 0 && uint(i) < hostCandName.length() ? hostCandName[i] : "";
+    return Together::LobbyData("fg_cand" + i + "_name");
+}
+
+int VoteCount(int i) {
+    if (Hosting()) return i >= 0 && uint(i) < hostVoteCounts.length() ? hostVoteCounts[i] : 0;
+    int n = int(parseInt(Together::LobbyData("fg_vc" + i)));
+    return n < 0 ? 0 : n;
+}
+
 void EnsureOfficial() {
     if (officialLoaded) return;
     array<string>@ list = Tracks::Official();
@@ -345,6 +612,38 @@ void PublishTrack() {
     Together::SetLobbyData("fg_name", selName);
 }
 
+void PublishRules() {
+    if (!Hosting()) return;
+    Together::SetLobbyData("fg_mode", hostMode);
+    Together::SetLobbyData("fg_limit", "" + hostLimit);
+    Together::SetLobbyData("fg_rounds", "" + hostRounds);
+}
+
+void PublishMatch() {
+    if (!Hosting()) return;
+    Together::SetLobbyData("fg_match", hostMatch);
+    Together::SetLobbyData("fg_round", "" + hostRound);
+}
+
+void PublishVote() {
+    if (!Hosting()) return;
+    Together::SetLobbyData("fg_vote", hostVote);
+    Together::SetLobbyData("fg_candn", "" + hostCandCount);
+    for (int i = 0; i < 3; i++) {
+        if (i < hostCandCount && uint(i) < hostCandKind.length()) {
+            Together::SetLobbyData("fg_cand" + i + "_kind", hostCandKind[i]);
+            Together::SetLobbyData("fg_cand" + i + "_id", hostCandId[i]);
+            Together::SetLobbyData("fg_cand" + i + "_name", hostCandName[i]);
+        } else {
+            Together::SetLobbyData("fg_cand" + i + "_kind", "");
+            Together::SetLobbyData("fg_cand" + i + "_id", "");
+            Together::SetLobbyData("fg_cand" + i + "_name", "");
+        }
+        int count = i < int(hostVoteCounts.length()) ? hostVoteCounts[i] : 0;
+        Together::SetLobbyData("fg_vc" + i, "" + count);
+    }
+}
+
 void PublishPhase(const string &in phase, const string &in nonce) {
     hostPhase = phase;
     hostNonce = nonce;
@@ -352,6 +651,12 @@ void PublishPhase(const string &in phase, const string &in nonce) {
     if (!Hosting()) return;
     Together::SetLobbyData("fg_phase", phase);
     Together::SetLobbyData("fg_nonce", nonce);
+}
+
+void SetHostMatch(const string &in state) {
+    hostMatch = state;
+    if (Hosting()) Together::SetLobbyData("fg_match", state);
+    Log::Info("BALLASTLIVE host match -> " + state);
 }
 
 void EnsureHostData() {
@@ -363,6 +668,19 @@ void EnsureHostData() {
         string i = Together::LobbyData("fg_id");
         string n = Together::LobbyData("fg_name");
         if (i != "") { selKind = k; selId = i; selName = n == "" ? i : n; }
+        string m = Together::LobbyData("fg_mode");
+        hostMode = (m == MODE_COMPETITIVE || m == MODE_ELIMINATION) ? m : MODE_CASUAL;
+        int lim = int(parseInt(Together::LobbyData("fg_limit")));
+        hostLimit = (lim >= 10 && lim <= 3600) ? lim : 300;
+        int rnd = int(parseInt(Together::LobbyData("fg_rounds")));
+        hostRounds = (rnd >= 1 && rnd <= 20) ? rnd : 5;
+        hostRound = 0;
+        hostElimRoundDone = false;
+        hostMatch = "idle";
+        hostVote = "";
+        hostCandCount = 0;
+        hostVoteCounts.resize(3);
+        for (uint i2 = 0; i2 < 3; i2++) hostVoteCounts[i2] = 0;
         if (selId == "") {
             EnsureOfficial();
             if (officialIds.length() > 0) {
@@ -372,14 +690,24 @@ void EnsureHostData() {
             }
         }
         hostPhase = Together::LobbyData("fg_phase");
-        if (hostPhase == "") hostPhase = "lobby";
-        hostNonce = Together::LobbyData("fg_nonce");
-        if (hostPhase == "loading") PublishPhase("lobby", "");
-        else PublishTrack();
+        if (hostPhase != "lobby") hostPhase = "lobby";
+        hostNonce = "";
+        PublishTrack();
+        PublishRules();
+        PublishMatch();
+        PublishVote();
+        PublishPhase("lobby", "");
     } else {
-        Together::SetLobbyData("fg", "1");
-        Together::SetLobbyData("fg_v", VERSION);
-        Together::SetLobbyData("fg_host", Together::OwnName());
+        hostMode = MODE_CASUAL;
+        hostLimit = 300;
+        hostRounds = 5;
+        hostMatch = "idle";
+        hostRound = 0;
+        hostElimRoundDone = false;
+        hostVote = "";
+        hostCandCount = 0;
+        hostVoteCounts.resize(3);
+        for (uint i2 = 0; i2 < 3; i2++) hostVoteCounts[i2] = 0;
         if (selId == "") {
             EnsureOfficial();
             if (officialIds.length() > 0) {
@@ -389,6 +717,9 @@ void EnsureHostData() {
             }
         }
         PublishTrack();
+        PublishRules();
+        PublishMatch();
+        PublishVote();
         PublishPhase("lobby", "");
     }
     publishedBy = me;
@@ -440,117 +771,156 @@ void SyncMembers(double now) {
     rosterChanged = true;
 }
 
-void ClearLobbyRuntime() {
-    ClearGhosts();
-    memberIds.resize(0);
-    memberNames.resize(0);
-    colorOrder.resize(0);
-    lobbyMemberCount = 0;
-    publishedBy = "";
-    hostPhase = "lobby";
-    hostNonce = "";
-    selKind = "";
-    selId = "";
-    selName = "";
-    localPhase = PHASE_LOBBY;
-    expectedNonce = "";
-    expectedKind = "";
-    expectedId = "";
-    followNonce = "";
-    lastGuestPhase = "";
-    lastGuestNonce = "";
-    openingMapNumber = -1;
-    loadingSince = -1;
-    startedAt = -1;
-    phaseSeenAt = -100;
-    lastReadySent = -100;
-    errorSent = false;
-    rosterChanged = true;
+
+void LoadInstalledList() {
+    installedIds.resize(0);
+    installedTitles.resize(0);
+    string text = Plugins::ReadFile("workshop_installed.txt");
+    if (text == "") { workshopListDirty = false; return; }
+    array<string>@ lines = text.split("\n");
+    for (uint i = 0; i < lines.length(); i++) {
+        string line = Trim(lines[i]);
+        if (line == "") continue;
+        int tab = line.findFirst("\t");
+        if (tab <= 0) continue;
+        string id = Trim(line.substr(0, tab));
+        string title = Trim(line.substr(tab + 1));
+        if (id == "" || id.findFirstNotOf("0123456789") >= 0) continue;
+        if (title == "") title = "Workshop " + id;
+        installedIds.insertLast(id);
+        installedTitles.insertLast(title);
+    }
+    workshopListDirty = false;
 }
 
-void UpdateLobbyPresence(double now) {
-    string state = Together::LobbyState();
-    string lid = state == "in lobby" ? Together::LobbyId() : "";
-    if (lid != trackedLobbyId) {
-        ClearLobbyRuntime();
-        trackedLobbyId = lid;
-        lastMembersSync = -100;
-        if (lid != "") { noticeUntil = 0; notice = ""; Log::Info("BALLASTLIVE joined lobby " + lid); }
-        else Log::Info("BALLASTLIVE left lobby");
-    }
-    if (InLobby()) {
-        EnsureHostData();
-        SyncMembers(now);
-    }
+string FallbackListName(int idx) {
+    if (idx == 0) return "subscribed";
+    if (idx == 1) return "played";
+    return "favorited";
 }
 
-void HandleGlobalTimers(double now) {
-    string inv = Together::TakeInvite();
-    if (inv != "" && !InLobby()) {
-        Together::JoinLobby(inv);
-        Notice("Joining invited lobby...");
-    }
-    if (foundStartedAt >= 0 && !Together::Searching()) {
-        foundStartedAt = -1;
-        foundIds.resize(0);
-        foundLabels.resize(0);
-        int n = Together::FoundCount();
-        for (int i = 0; i < n; i++) {
-            if (Together::FoundData(i, "fg") != "1") continue;
-            string id = Together::FoundId(i);
-            if (id == "") continue;
-            string h = Together::FoundData(i, "fg_host");
-            if (h == "") h = "Friend";
-            string tr = Together::FoundData(i, "fg_name");
-            if (tr == "") tr = "no track yet";
-            foundIds.insertLast(id);
-            foundLabels.insertLast(Shorten(h + " - " + tr, 36));
-            uint slot = foundIds.length() - 1;
-            if (slot < foundButtons.length()) foundButtons[slot].label = foundLabels[slot];
-            if (foundIds.length() >= uint(MAX_FOUND)) break;
+void StartSteamQuery(const string &in list, int page) {
+    steamListName = list;
+    steamPage = page < 1 ? 1 : page;
+    usingSteamList = true;
+    steamIds.resize(0);
+    steamTitles.resize(0);
+    steamTotal = 0;
+    steamPages = 1;
+    steamQuery = Workshop::FindList(list, "", "title", steamPage);
+    if (steamQuery < 0) {
+        if (fallbackIndex < 2) {
+            fallbackIndex++;
+            StartSteamQuery(FallbackListName(fallbackIndex), 1);
         }
-        if (foundIds.length() == 0) Notice("No joinable Ballest Live lobbies found.");
-        else Notice("Found " + int(foundIds.length()) + " joinable lobby(s).");
     }
-    if (pendingWorkshopQuery >= 0) {
-        string st = Workshop::State(pendingWorkshopQuery);
-        if (st == "done") {
-            if (Workshop::Count(pendingWorkshopQuery) > 0) {
-                string t = Workshop::Title(pendingWorkshopId);
-                if (t != "" && Hosting() && selKind == "workshop" && selId == pendingWorkshopId) {
-                    selName = t;
-                    PublishTrack();
-                }
+}
+
+void StartSteamFallback() {
+    fallbackIndex = 0;
+    StartSteamQuery(FallbackListName(fallbackIndex), 1);
+}
+
+void ClearPickerButtons() {
+    pickerButtons.resize(0);
+    pickerIds.resize(0);
+    pickerTitles.resize(0);
+}
+
+void BuildWorkshopList() {
+    ClearPickerButtons();
+    workshopWindow.ClearView(workshopView);
+    workshopWindow.ShowView(workshopView);
+    if (usingSteamList && steamQuery >= 0) {
+        workshopWindow.AddText("Loading Steam workshop maps...", 15);
+        workshopWindow.NewRow();
+        workshopPageText.text = "Loading...";
+        workshopPrevButton.visible = false;
+        workshopNextButton.visible = false;
+        return;
+    }
+    string q = "";
+    if (!usingSteamList) {
+        q = Lower(Trim(workshopSearchInput.typed));
+        viewIds.resize(0);
+        viewTitles.resize(0);
+        for (uint i = 0; i < installedIds.length(); i++) {
+            if (q == "" || Lower(installedTitles[i]).findFirst(q) >= 0) {
+                viewIds.insertLast(installedIds[i]);
+                viewTitles.insertLast(installedTitles[i]);
             }
-            pendingWorkshopQuery = -1;
-        } else if (st.findFirst("error") == 0) {
-            pendingWorkshopQuery = -1;
         }
     }
-}
+    int total = usingSteamList ? steamTotal : int(viewIds.length());
+    int pages = usingSteamList ? steamPages : (total + WORKSHOP_PAGE_SIZE - 1) / WORKSHOP_PAGE_SIZE;
+    if (pages < 1) pages = 1;
+    int page = usingSteamList ? steamPage - 1 : workshopPage;
+    if (page < 0) page = 0;
+    if (page >= pages) page = pages - 1;
+    if (usingSteamList) steamPage = page + 1;
+    else workshopPage = page;
 
-string ParseLobbyCode(const string &in raw) {
-    string s = Trim(raw);
-    if (s.length() >= CODE_PREFIX.length() && s.substr(0, CODE_PREFIX.length()) == CODE_PREFIX)
-        s = Trim(s.substr(CODE_PREFIX.length()));
-    if (s == "" || s.length() > 24 || s.findFirstNotOf("0123456789") >= 0) return "";
-    return s;
-}
-
-string ParseWorkshopId(const string &in raw) {
-    string s = Trim(raw);
-    if (s == "") return "";
-    int at = s.findFirst("id=");
-    if (at >= 0) s = s.substr(at + 3);
-    while (s.length() > 0 && s.substr(0, 1).findFirst("0123456789") < 0) s = s.substr(1);
-    string digits = "";
-    for (uint i = 0; i < s.length(); i++) {
-        string ch = s.substr(i, 1);
-        if ("0123456789".findFirst(ch) >= 0) digits += ch;
-        else break;
+    int count = usingSteamList ? int(steamIds.length()) : int(viewIds.length());
+    if (count == 0 && total == 0) {
+        if (usingSteamList)
+            workshopWindow.AddText("No Steam workshop lists were found.\nRun refresh_workshop_list.cmd in the plugin folder, or subscribe to maps on Steam, then press Refresh.", 15);
+        else if (q != "")
+            workshopWindow.AddText("No installed workshop maps match your search.", 15);
+        else
+            workshopWindow.AddText("No workshop_installed.txt list found.\nRun refresh_workshop_list.cmd in the plugin folder and press Refresh.", 15);
+        workshopWindow.NewRow();
+        workshopPageText.text = "0 maps";
+        workshopPrevButton.visible = false;
+        workshopNextButton.visible = false;
+        return;
     }
-    if (digits == "" || digits.length() > 20) return "";
-    return digits;
+
+    int start = 0;
+    int end = count;
+    if (!usingSteamList) {
+        start = workshopPage * WORKSHOP_PAGE_SIZE;
+        end = start + WORKSHOP_PAGE_SIZE;
+        if (end > count) end = count;
+        if (start > count) start = count;
+    }
+    for (int i = start; i < end; i++) {
+        string id = usingSteamList ? steamIds[i] : viewIds[i];
+        string title = usingSteamList ? steamTitles[i] : viewTitles[i];
+        UI::Button@ b = workshopWindow.AddButton(Shorten(title, 64));
+        pickerButtons.insertLast(b);
+        pickerIds.insertLast(id);
+        pickerTitles.insertLast(title);
+        workshopWindow.NewRow();
+    }
+    if (workshopDetailsQuery >= 0) { Workshop::Forget(workshopDetailsQuery); workshopDetailsQuery = -1; }
+    if (!usingSteamList && pickerIds.length() > 0) {
+        array<string> detailIds;
+        for (uint i = 0; i < pickerIds.length(); i++) detailIds.insertLast(pickerIds[i]);
+        workshopDetailsQuery = Workshop::FindIds(detailIds);
+    }
+    workshopPreviewKey = "";
+    workshopPreviewPath = "";
+    string pageLabel = "Page " + (page + 1) + " / " + pages + "  (" + total + " maps)";
+    if (usingSteamList) pageLabel += "  [Steam " + steamListName + "]";
+    else if (Trim(workshopSearchInput.typed) != "") pageLabel += "  [filtered]";
+    workshopPageText.text = pageLabel;
+    workshopPrevButton.visible = page > 0;
+    workshopNextButton.visible = page + 1 < pages;
+}
+
+void OpenWorkshopPicker() {
+    if (!Hosting()) return;
+    LoadInstalledList();
+    workshopPage = 0;
+    usingSteamList = false;
+    fallbackIndex = 0;
+    steamQuery = -1;
+    lastWorkshopSearch = "";
+    workshopPreviewKey = "";
+    workshopPreviewPath = "";
+    workshopWindow.visible = true;
+    if (installedIds.length() == 0) StartSteamFallback();
+    BuildWorkshopList();
 }
 
 void SelectOfficialNext() {
@@ -587,72 +957,6 @@ void SelectWorkshop() {
     else Notice("Selected workshop " + id);
 }
 
-void LoadInstalledList() {
-    installedIds.resize(0);
-    installedTitles.resize(0);
-    string text = Plugins::ReadFile("workshop_installed.txt");
-    if (text == "") { workshopListDirty = false; return; }
-    array<string>@ lines = text.split("\n");
-    for (uint i = 0; i < lines.length(); i++) {
-        string line = Trim(lines[i]);
-        if (line == "") continue;
-        int tab = line.findFirst("\t");
-        if (tab <= 0) continue;
-        string id = Trim(line.substr(0, tab));
-        string title = Trim(line.substr(tab + 1));
-        if (id == "" || id.findFirstNotOf("0123456789") >= 0) continue;
-        if (title == "") title = "Workshop " + id;
-        installedIds.insertLast(id);
-        installedTitles.insertLast(title);
-    }
-    workshopListDirty = false;
-}
-
-void ClearPickerButtons() {
-    pickerButtons.resize(0);
-    pickerIds.resize(0);
-    pickerTitles.resize(0);
-}
-
-void BuildWorkshopList() {
-    ClearPickerButtons();
-    workshopWindow.ClearView(workshopView);
-    workshopWindow.ShowView(workshopView);
-    int total = int(installedIds.length());
-    if (total == 0) {
-        workshopWindow.AddText("No workshop_installed.txt list found.\nRun refresh_workshop_list.ps1 in the plugin folder and press Refresh.", 15);
-        workshopWindow.NewRow();
-        workshopPageText.text = "0 maps";
-        workshopPrevButton.visible = false;
-        workshopNextButton.visible = false;
-        return;
-    }
-    workshopPages = (total + WORKSHOP_PAGE_SIZE - 1) / WORKSHOP_PAGE_SIZE;
-    if (workshopPage < 0) workshopPage = 0;
-    if (workshopPage >= workshopPages) workshopPage = workshopPages - 1;
-    int start = workshopPage * WORKSHOP_PAGE_SIZE;
-    int end = start + WORKSHOP_PAGE_SIZE;
-    if (end > total) end = total;
-    for (int i = start; i < end; i++) {
-        UI::Button@ b = workshopWindow.AddButton(Shorten(installedTitles[i], 64));
-        pickerButtons.insertLast(b);
-        pickerIds.insertLast(installedIds[i]);
-        pickerTitles.insertLast(installedTitles[i]);
-        workshopWindow.NewRow();
-    }
-    workshopPageText.text = "Page " + (workshopPage + 1) + " / " + workshopPages + "  (" + total + " maps)";
-    workshopPrevButton.visible = workshopPage > 0;
-    workshopNextButton.visible = workshopPage + 1 < workshopPages;
-}
-
-void OpenWorkshopPicker() {
-    if (!Hosting()) return;
-    LoadInstalledList();
-    workshopWindow.visible = true;
-    workshopPage = 0;
-    BuildWorkshopList();
-}
-
 void SelectWorkshopById(const string &in id, const string &in title) {
     if (!Hosting()) return;
     selKind = "workshop";
@@ -660,6 +964,25 @@ void SelectWorkshopById(const string &in id, const string &in title) {
     selName = title == "" ? ("Workshop " + id) : title;
     PublishTrack();
     Notice("Selected: " + selName);
+}
+
+void PlaylistAddSelected() {
+    if (!Hosting()) return;
+    if (selKind == "" || selId == "") { Notice("Pick a track first."); return; }
+    for (uint i = 0; i < playlistId.length(); i++) {
+        if (playlistKind[i] == selKind && playlistId[i] == selId) { Notice("Already in playlist."); return; }
+    }
+    playlistKind.insertLast(selKind);
+    playlistId.insertLast(selId);
+    playlistName.insertLast(selName);
+    Notice("Added to playlist: " + selName + " (" + int(playlistId.length()) + " maps)");
+}
+
+void PlaylistClear() {
+    playlistKind.resize(0);
+    playlistId.resize(0);
+    playlistName.resize(0);
+    Notice("Playlist cleared.");
 }
 
 bool BeginOpenTrack(const string &in kind, const string &in id) {
@@ -678,9 +1001,263 @@ bool BeginOpenTrack(const string &in kind, const string &in id) {
     return false;
 }
 
+void ResetBlobs() {
+    blobs.resize(0);
+    sendingBlob = false;
+    sendPacked = "";
+    sendDigest = "";
+    sendTotal = 0;
+    sendOffset = 0;
+    sendHeaderSent = false;
+    sendEndSent = false;
+    lastBlobSendAt = -100;
+}
+
+ReplayBlob@ FindBlob(const string &in id) {
+    for (uint i = 0; i < blobs.length(); i++) if (blobs[i].id == id) return blobs[i];
+    return null;
+}
+
+ReplayBlob@ EnsureBlob(const string &in id) {
+    ReplayBlob@ b = FindBlob(id);
+    if (b is null) {
+        @b = ReplayBlob();
+        b.id = id;
+        blobs.insertLast(b);
+    }
+    return b;
+}
+
+void StartSendingOwnBlob() {
+    blobStartedThisMatch = true;
+    sendingBlob = false;
+    sendPacked = "";
+    sendDigest = "";
+    sendTotal = 0;
+    sendOffset = 0;
+    sendHeaderSent = false;
+    sendEndSent = false;
+    lastBlobSendAt = -100;
+    if (bestReplay == "") return;
+    sendPacked = Data::Pack(bestReplay);
+    if (sendPacked == "") return;
+    sendDigest = Data::Digest(bestReplay);
+    sendTotal = int(sendPacked.length());
+    if (sendTotal <= 0 || sendTotal > MAX_BLOB) { sendPacked = ""; return; }
+    sendingBlob = true;
+}
+
+void PumpBlob(double now) {
+    if (!sendingBlob || !InLobby()) return;
+    if (now - lastBlobSendAt < 0.13) return;
+    if (!sendHeaderSent) {
+        string header = LOBBY_MARK + "|B|" + sendTotal + "|" + sendDigest;
+        if (SendRaw(header)) { sendHeaderSent = true; lastBlobSendAt = now; }
+        return;
+    }
+    if (sendOffset < sendTotal) {
+        int n = sendTotal - sendOffset;
+        if (n > 600) n = 600;
+        string chunk = sendPacked.substr(sendOffset, n);
+        string msg = LOBBY_MARK + "|C|" + sendOffset + "|" + chunk;
+        if (SendRaw(msg)) { sendOffset += n; lastBlobSendAt = now; }
+        return;
+    }
+    if (!sendEndSent) {
+        string endMsg = LOBBY_MARK + "|Z|" + sendDigest;
+        if (SendRaw(endMsg)) { sendEndSent = true; sendingBlob = false; lastBlobSendAt = now; }
+    }
+}
+
+bool BlobDone(const string &in id) {
+    if (id == Together::OwnId()) return bestReplay != "";
+    ReplayBlob@ b = FindBlob(id);
+    return b !is null && b.done;
+}
+
+string BlobJson(const string &in id) {
+    if (id == Together::OwnId()) return bestReplay;
+    ReplayBlob@ b = FindBlob(id);
+    return (b !is null && b.done) ? b.json : "";
+}
+
+double BestFor(const string &in id) {
+    if (id == Together::OwnId()) return localBest > 0 ? localBest : 0;
+    FriendGhost@ g = FindGhost(id);
+    if (g is null || g.bestTime <= 0) return 0;
+    return g.bestTime;
+}
+
+int StatusFor(const string &in id) {
+    if (id == Together::OwnId()) return localRoundStatus;
+    FriendGhost@ g = FindGhost(id);
+    return g is null ? 0 : g.roundStatus;
+}
+
+int BlobsExpected() {
+    int n = 0;
+    for (uint i = 0; i < memberIds.length(); i++) if (BestFor(memberIds[i]) > 0) n++;
+    return n;
+}
+
+int BlobsReady() {
+    int n = 0;
+    for (uint i = 0; i < memberIds.length(); i++) {
+        string id = memberIds[i];
+        if (BestFor(id) > 0 && BlobDone(id)) n++;
+    }
+    return n;
+}
+
+bool AllBlobsReady() {
+    int expected = BlobsExpected();
+    return expected > 0 && BlobsReady() >= expected;
+}
+
+void StopReplay() {
+    for (uint i = 0; i < replayBallIds.length(); i++) Draw::Remove(replayBallIds[i]);
+    replayBallIds.resize(0);
+    replayActive = false;
+    replayStartedAt = -100;
+    replayMaxDur = 0;
+}
+
+void StartReplay(double now) {
+    StopReplay();
+    for (uint i = 0; i < memberIds.length(); i++) {
+        string id = memberIds[i];
+        string json = BlobJson(id);
+        if (json == "") continue;
+        int b = Ghosts::ReplayBall(json, true);
+        if (b == 0) continue;
+        replayBallIds.insertLast(b);
+        double d = Ghosts::ReplayTime(b);
+        if (d > replayMaxDur) replayMaxDur = d;
+    }
+    replayActive = replayBallIds.length() > 0;
+    replayStartedAt = now;
+    Log::Info("BALLASTLIVE replay started balls=" + int(replayBallIds.length()) + " duration=" + formatFloat(replayMaxDur, "", 0, 2));
+}
+
+void UpdateReplay(double now) {
+    if (!replayActive) return;
+    if (MatchState() != "replay") { StopReplay(); return; }
+    double t = now - replayStartedAt;
+    if (t < 0) t = 0;
+    for (uint i = 0; i < replayBallIds.length(); i++) Ghosts::PlaceReplayBall(replayBallIds[i], t);
+}
+
+
+void ClearLobbyRuntime() {
+    ClearGhosts();
+    StopReplay();
+    ResetBlobs();
+    memberIds.resize(0);
+    memberNames.resize(0);
+    colorOrder.resize(0);
+    lobbyMemberCount = 0;
+    publishedBy = "";
+    hostPhase = "lobby";
+    hostNonce = "";
+    selKind = "";
+    selId = "";
+    selName = "";
+    localPhase = PHASE_LOBBY;
+    expectedNonce = "";
+    expectedKind = "";
+    expectedId = "";
+    followNonce = "";
+    lastGuestPhase = "";
+    lastGuestNonce = "";
+    openingMapNumber = -1;
+    loadingSince = -1;
+    startedAt = -1;
+    phaseSeenAt = -100;
+    errorSent = false;
+    rosterChanged = true;
+    hostMode = MODE_CASUAL;
+    hostLimit = 300;
+    hostRounds = 5;
+    hostMatch = "idle";
+    hostRound = 0;
+    hostElimRoundDone = false;
+    hostVote = "";
+    hostVoteEnd = -1;
+    hostVoteIdx = -1;
+    hostCandCount = 0;
+    hostVoteVoterIds.resize(0);
+    voteSeenNonce = "";
+    voteBuiltNonce = "";
+    voteStyledChoice = -2;
+    matchRunning = false;
+    lastMatchStateSeen = "";
+    localBest = -1;
+    localRoundStatus = 0;
+    localElimOut = false;
+    localFinishedCaptured = false;
+    hadRaceActive = false;
+    baselineFalls = 0;
+    baselineRestarts = 0;
+    baselineRespawns = 0;
+    baselineRunId = -1;
+    bestReplay = "";
+    blobStartedThisMatch = false;
+    resultsAt = -100;
+    pendingVoteMsg = "";
+    myVoteIndex = -1;
+    compFalseStart = false;
+    compCarryRun = -1;
+    compGrace = false;
+    compGraceRun = -1;
+    pendingRaceActiveAt = -1;
+    compStartAt = -100;
+    playlistKind.resize(0);
+    playlistId.resize(0);
+    playlistName.resize(0);
+    usingSteamList = false;
+    steamQuery = -1;
+    fallbackIndex = 0;
+    if (workshopDetailsQuery >= 0) { Workshop::Forget(workshopDetailsQuery); workshopDetailsQuery = -1; }
+    workshopPreviewKey = "";
+    workshopPreviewPath = "";
+    imageForKind = "";
+    imageForId = "";
+    imagePath = "";
+}
+
+
+void UpdateLobbyPresence(double now) {
+    string state = Together::LobbyState();
+    string lid = state == "in lobby" ? Together::LobbyId() : "";
+    if (lid != trackedLobbyId) {
+        ClearLobbyRuntime();
+        trackedLobbyId = lid;
+        lastMembersSync = -100;
+        if (lid != "") { noticeUntil = 0; notice = ""; Log::Info("BALLASTLIVE joined lobby " + lid); }
+        else Log::Info("BALLASTLIVE left lobby");
+    }
+    if (InLobby()) {
+        EnsureHostData();
+        SyncMembers(now);
+    }
+}
+
+
 void HostStart() {
     if (!Hosting()) return;
     if (selKind == "" || selId == "") { Notice("Pick a track first."); return; }
+    string mode = hostMode;
+    if (mode == MODE_ELIMINATION) {
+        if (hostRound <= 0) { hostRound = 1; hostElimRoundDone = false; }
+        else if (hostElimRoundDone) {
+            if (hostRound >= hostRounds) { Notice("All elimination rounds are complete."); return; }
+            hostRound++;
+            hostElimRoundDone = false;
+        }
+    } else {
+        hostRound = 0;
+        hostElimRoundDone = false;
+    }
     double now = Host::Time();
     string nonce = Data::Digest(Together::OwnId() + "|" + formatFloat(now, "", 0, 3) + "|" + selId).substr(0, 10);
     expectedNonce = nonce;
@@ -690,21 +1267,500 @@ void HostStart() {
     loadingSince = now;
     errorSent = false;
     localPhase = PHASE_LOADING;
+    hostMatch = (mode == MODE_CASUAL) ? "idle" : "pending";
+    hostVote = "";
+    hostCandCount = 0;
+    hostVoteEnd = -1;
+    hostVoteIdx = -1;
+    hostVoteVoterIds.resize(0);
+    bool keepElimOut = (mode == MODE_ELIMINATION && hostRound > 1);
     for (uint i = 0; i < ghosts.length(); i++) {
         ghosts[i].errNonce = "";
         ghosts[i].errText = "";
-        ghosts[i].readyNonce = "";
-        ghosts[i].readyHash = "";
+        if (!keepElimOut) ghosts[i].elimOut = false;
+        ResetGhostVisual(ghosts[i]);
+        ghosts[i].roundStatus = ghosts[i].elimOut ? 2 : 0;
     }
+    ResetBlobs();
+    StopReplay();
+    localBest = -1;
+    if (!keepElimOut) localElimOut = false;
+    localRoundStatus = localElimOut ? 2 : 0;
+    localFinishedCaptured = false;
+    hadRaceActive = false;
+    baselineFalls = 0;
+    baselineRestarts = 0;
+    baselineRespawns = 0;
+    baselineRunId = -1;
+    bestReplay = "";
+    blobStartedThisMatch = false;
+    matchRunning = false;
+    lastMatchStateSeen = "";
+    compFalseStart = false;
+    compCarryRun = -1;
+    compGrace = false;
+    compGraceRun = -1;
+    pendingRaceActiveAt = -1;
+    compStartAt = -100;
     PublishTrack();
+    PublishRules();
+    PublishMatch();
+    PublishVote();
     Together::SetLobbyData("fg_nonce", nonce);
     PublishPhase("loading", nonce);
-    Log::Info("BALLASTLIVE host start " + selKind + ":" + selId + " nonce=" + nonce);
+    Log::Info("BALLASTLIVE host start mode=" + mode + " " + selKind + ":" + selId + " round=" + hostRound + " nonce=" + nonce);
     if (!BeginOpenTrack(selKind, selId)) {
         localPhase = PHASE_LOBBY;
+        hostMatch = "idle";
         PublishPhase("lobby", "");
+        PublishMatch();
         Together::SetLobbyData("fg_nonce", "");
         hostNonce = "";
+    }
+}
+
+
+void OnMatchRunning(double now) {
+    matchRunning = true;
+    string mode = ActiveMode();
+    if (mode == MODE_ELIMINATION) {
+        if (ActiveRound() <= 1) localElimOut = false;
+    } else {
+        localElimOut = false;
+    }
+    localBest = -1;
+    localRoundStatus = (mode == MODE_ELIMINATION && localElimOut) ? 2 : 0;
+    localFinishedCaptured = false;
+    hadRaceActive = false;
+    baselineFalls = 0;
+    baselineRestarts = 0;
+    baselineRespawns = 0;
+    baselineRunId = -1;
+    bestReplay = "";
+    blobStartedThisMatch = false;
+    resultsAt = -100;
+    compGrace = false;
+    compGraceRun = -1;
+    compFalseStart = false;
+    compCarryRun = -1;
+    if (mode == MODE_COMPETITIVE && !Hosting()) {
+        // The host's Play starts the shared clock. A guest who was already racing (or had already
+        // finished) well before that gets no head start: that run is ignored until a new one begins.
+        if (Race::OnTrack() && (Race::IsActive() || Race::IsComplete())) {
+            double early = pendingRaceActiveAt > 0 ? (now - pendingRaceActiveAt) : 10.0;
+            if (early > 1.0) {
+                compFalseStart = true;
+                compCarryRun = Race::RunId();
+                Notice("False start: you pressed Play before the clock started. This run won't count - press Backspace to restart.");
+                Log::Info("BALLASTLIVE competitive false start run=" + compCarryRun + " early=" + formatFloat(early, "", 0, 2));
+            }
+        }
+    }
+    pendingRaceActiveAt = -1;
+    ResetBlobs();
+    StopReplay();
+    matchStartLocal = now;
+    if (mode == MODE_COMPETITIVE) {
+        // After the host presses Play, wait 3 seconds before the shared clock starts, so the others
+        // have time to press Play on the start screen and the race begins together.
+        compStartAt = now + 3.0;
+        compDeadline = compStartAt + double(ActiveLimit());
+    } else {
+        compStartAt = -100;
+        compDeadline = -100;
+    }
+    Log::Info("BALLASTLIVE match running mode=" + mode + " round=" + ActiveRound() + " elimOut=" + (localElimOut ? "1" : "0") + " falseStart=" + (compFalseStart ? "1" : "0") + " startIn=" + (mode == MODE_COMPETITIVE ? "3.0" : "0"));
+}
+
+void SyncMatchState(double now) {
+    string ms = MatchState();
+    if (ms == lastMatchStateSeen) return;
+    string prev = lastMatchStateSeen;
+    lastMatchStateSeen = ms;
+    Log::Info("BALLASTLIVE match state " + prev + " -> " + ms);
+    if (ms == "running") {
+        if (ActiveMode() != MODE_CASUAL) OnMatchRunning(now);
+    } else {
+        if (matchRunning) matchRunning = false;
+        if (ms == "replay") {
+            StartReplay(now);
+        } else {
+            StopReplay();
+            if (ms == "results") {
+                resultsAt = now;
+                string emode = ActiveMode();
+                if (emode == MODE_COMPETITIVE) {
+                    // Only a run that was already under way when time ran out may still finish and count.
+                    // Someone waiting on the Press Play screen gets no free run after time-up.
+                    compGrace = false;
+                    int rid = Race::RunId();
+                    if (prev == "running" && !compFalseStart && Race::IsActive() && !Race::IsComplete() && rid >= 0) {
+                        compGrace = true;
+                        compGraceRun = rid;
+                    }
+                    if (!blobStartedThisMatch) StartSendingOwnBlob();
+                    Log::Info("BALLASTLIVE competitive results grace=" + (compGrace ? "1" : "0") + " run=" + compGraceRun);
+                }
+            }
+        }
+    }
+}
+
+bool CaptureCompFinish() {
+    if (compFalseStart) {
+        int rid0 = Race::RunId();
+        if (!Race::IsComplete() && rid0 >= 0 && rid0 != compCarryRun) {
+            compFalseStart = false;
+            compCarryRun = -1;
+            Log::Info("BALLASTLIVE competitive false start cleared - new run " + rid0);
+        } else {
+            if (Race::IsComplete()) localFinishedCaptured = true;
+            return false;
+        }
+    }
+    if (!Race::IsComplete()) {
+        localFinishedCaptured = false;
+        return false;
+    }
+    if (localFinishedCaptured) return false;
+    double t = 0;
+    if (Runs::Count() > 0 && Runs::IsFinished(0)) t = Runs::Time(0);
+    if (t <= 0) return false;
+    localFinishedCaptured = true;
+    localRoundStatus = 1;
+    if (localBest > 0 && t >= localBest) return false;
+    localBest = t;
+    bestReplay = Runs::Replay(0);
+    Log::Info("BALLASTLIVE competitive finish " + formatFloat(t, "", 0, 3) + " best=" + formatFloat(localBest, "", 0, 3) + (MatchState() == "results" ? " (after time, run in progress at time-up)" : ""));
+    return true;
+}
+
+void UpdateLocalMatch(double now) {
+    string mode = ActiveMode();
+    if (mode == MODE_COMPETITIVE) {
+        string ms = MatchState();
+        if (ms == "running") {
+            CaptureCompFinish();
+        } else if (ms == "results" && compGrace) {
+            if (Race::IsComplete()) {
+                bool improved = CaptureCompFinish();
+                if (localFinishedCaptured) {
+                    if (improved) {
+                        // The run that was under way at time-up just finished: tell everyone the new
+                        // best time and share its replay.
+                        lastTelemetryAt = -100;
+                        StartSendingOwnBlob();
+                        Notice("Finished in " + formatFloat(localBest, "", 0, 3) + " - added to the results!");
+                    }
+                    compGrace = false;
+                }
+            } else {
+                int rid = Race::RunId();
+                if (rid >= 0 && rid != compGraceRun) {
+                    compGrace = false;      // restarted instead of finishing the run that was under way
+                    Log::Info("BALLASTLIVE competitive grace ended (new run " + rid + ")");
+                }
+            }
+        }
+        return;
+    }
+    if (!matchRunning || MatchState() != "running") return;
+    if (mode == MODE_ELIMINATION) {
+        if (localElimOut || localRoundStatus != 0) return;
+        bool complete = Race::IsComplete();
+        bool active = Race::IsActive();
+        int rid = Race::RunId();
+        if (complete) {
+            double t = 0;
+            if (Runs::Count() > 0 && Runs::IsFinished(0)) t = Runs::Time(0);
+            if (t > 0) {
+                localBest = t;
+                localRoundStatus = 1;
+                localFinishedCaptured = true;
+                bestReplay = Runs::Replay(0);
+                Log::Info("BALLASTLIVE elimination finish " + formatFloat(t, "", 0, 3));
+                Notice("Finished in " + formatFloat(t, "", 0, 3) + " - watching the rest of the round.");
+            }
+            return;
+        }
+        if (!hadRaceActive) {
+            if (active) {
+                hadRaceActive = true;
+                baselineFalls = Race::Falls();
+                baselineRestarts = Race::Restarts();
+                baselineRespawns = Race::Respawns();
+                baselineRunId = rid;
+                Log::Info("BALLASTLIVE elimination life started falls=" + baselineFalls + " restarts=" + baselineRestarts + " respawns=" + baselineRespawns + " run=" + rid);
+            }
+            return;
+        }
+        if (!active) return;
+        bool eliminated = false;
+        if (Race::Falls() > baselineFalls) eliminated = true;
+        else if (Race::Restarts() > baselineRestarts) eliminated = true;
+        else if (Race::Respawns() > baselineRespawns) eliminated = true;
+        else if (rid >= 0 && baselineRunId >= 0 && rid != baselineRunId) eliminated = true;
+        if (eliminated) {
+            localRoundStatus = 2;
+            localElimOut = true;
+            localBest = 0;
+            Notice("Out! You are eliminated - spectating the rest of the match.");
+            Log::Info("BALLASTLIVE elimination OUT round=" + ActiveRound());
+        }
+    }
+}
+
+int ElimStatusForHost(const string &in id, double now) {
+    if (id == Together::OwnId()) return localRoundStatus;
+    FriendGhost@ g = FindGhost(id);
+    if (g is null) return 2;
+    if (g.elimOut) return 2;
+    if (g.roundStatus == 1 || g.roundStatus == 2) return g.roundStatus;
+    if (now - g.lastRecv > 5.0) return 2;
+    return 0;
+}
+
+void HostEndElimRound() {
+    if (!Hosting() || hostMode != MODE_ELIMINATION || hostMatch != "running") return;
+    double now = Host::Time();
+    for (uint i = 0; i < ghosts.length(); i++) {
+        if (ElimStatusForHost(ghosts[i].id, now) == 2) ghosts[i].elimOut = true;
+    }
+    if (localRoundStatus == 2) localElimOut = true;
+    hostElimRoundDone = true;
+    SetHostMatch("results");
+    Log::Info("BALLASTLIVE elimination round ended round=" + hostRound);
+}
+
+void UpdateHostMatch(double now) {
+    if (!Hosting()) return;
+    if (hostMatch == "pending" && hostMode != MODE_CASUAL) {
+        if (localPhase == PHASE_PLAYING && Race::OnTrack() && (Race::IsActive() || Race::IsComplete())) {
+            SetHostMatch("running");
+            Notice(hostMode == MODE_COMPETITIVE ? "Timer started!" : "Round started!");
+        }
+        return;
+    }
+    if (hostMatch == "running" && hostMode == MODE_COMPETITIVE) {
+        if (now >= compDeadline) {
+            SetHostMatch("results");
+            Notice("Time is up!");
+        }
+    } else if (hostMatch == "running" && hostMode == MODE_ELIMINATION) {
+        bool allDone = true;
+        for (uint i = 0; i < memberIds.length(); i++) {
+            if (memberIds[i] == Together::OwnId()) continue;
+            if (ElimStatusForHost(memberIds[i], now) == 0) { allDone = false; break; }
+        }
+        if (localRoundStatus == 0) allDone = false;
+        if (allDone) HostEndElimRound();
+    } else if (hostMatch == "replay") {
+        if (!replayActive || now - replayStartedAt > replayMaxDur + 1.5) SetHostMatch("results");
+    }
+}
+
+void HandleTelemetry(FriendGhost@ g, array<string>@ p, double now) {
+    if (p.length() != 16) return;
+    if (p[3] == "" || p[3].length() > 64) return;
+    double x = parseFloat(p[6]), y = parseFloat(p[7]), z = parseFloat(p[8]);
+    double vx = parseFloat(p[9]), vy = parseFloat(p[10]), vz = parseFloat(p[11]);
+    if (!Finite(x) || !Finite(y) || !Finite(z) || !Finite(vx) || !Finite(vy) || !Finite(vz)) return;
+    bool sameTrack = g.hasPos && g.trackHash == p[3] && g.lastRecv > 0 && (now - g.lastRecv) < 0.6;
+    if (sameTrack) {
+        double curX, curY, curZ;
+        GhostPos(g, now, curX, curY, curZ);
+        g.prevX = curX; g.prevY = curY; g.prevZ = curZ;
+        g.segStart = now;
+        g.segDur = 0.16;
+    } else {
+        g.prevX = x; g.prevY = y; g.prevZ = z;
+        g.segStart = now;
+        g.segDur = 0.05;
+    }
+    if (g.trackHash != p[3]) {
+        if (g.trailId != 0) { Draw::Remove(g.trailId); g.trailId = 0; }
+        g.trail.resize(0);
+    }
+    g.targetX = x; g.targetY = y; g.targetZ = z;
+    g.velX = vx; g.velY = vy; g.velZ = vz;
+    g.trackHash = p[3];
+    g.lastRecv = now;
+    g.lastSeen = now;
+    g.seq = int(parseInt(p[2]));
+    g.state = int(parseInt(p[4]));
+    g.cp = int(parseInt(p[12]));
+    g.cpTotal = int(parseInt(p[13]));
+    double bt = parseFloat(p[14]);
+    g.bestTime = Finite(bt) && bt > 0 ? bt : 0;
+    g.roundStatus = int(parseInt(p[15]));
+    if (ActiveMode() == MODE_ELIMINATION && g.elimOut) g.roundStatus = 2;
+    g.hasPos = true;
+    g.errNonce = "";
+    g.errText = "";
+    g.trail.insertLast(x);
+    g.trail.insertLast(y);
+    g.trail.insertLast(z);
+    while (g.trail.length() > 24 * 3) {
+        g.trail.removeAt(0);
+        g.trail.removeAt(0);
+        g.trail.removeAt(0);
+    }
+    if (g.trail.length() >= 6 && now - g.lastTrail > 0.08) {
+        g.lastTrail = now;
+        double r, gg, b;
+        Palette(g.color, r, gg, b);
+        if (g.trailId == 0) g.trailId = Draw::Tube(g.trail, 3.0, float(r), float(gg), float(b), false, 0.55f);
+        else Draw::Retube(g.trailId, g.trail, 3.0);
+    }
+}
+
+void HostRecordVote(const string &in voter, int idx) {
+    if (!Hosting() || hostVote == "" || idx < 0 || idx >= hostCandCount) return;
+    for (uint i = 0; i < hostVoteVoterIds.length(); i++) {
+        if (hostVoteVoterIds[i] == voter) return;
+    }
+    hostVoteVoterIds.insertLast(voter);
+    if (uint(idx) < hostVoteCounts.length()) hostVoteCounts[idx]++;
+    PublishVote();
+}
+
+void OpenVote() {
+    if (!Hosting()) return;
+    if (playlistId.length() < 2) { Notice("Add at least 2 maps to the playlist first."); return; }
+    if (hostPhase == "loading") { Notice("Wait for the map to finish loading."); return; }
+    double now = Host::Time();
+    hostVote = Data::Digest(Together::OwnId() + "|" + formatFloat(now, "", 0, 3) + "|vote").substr(0, 10);
+    hostCandKind.resize(0);
+    hostCandId.resize(0);
+    hostCandName.resize(0);
+    hostCandCount = int(playlistId.length());
+    if (hostCandCount > 3) hostCandCount = 3;
+    for (int i = 0; i < hostCandCount; i++) {
+        hostCandKind.insertLast(playlistKind[i]);
+        hostCandId.insertLast(playlistId[i]);
+        hostCandName.insertLast(playlistName[i]);
+    }
+    hostVoteCounts.resize(3);
+    for (uint i = 0; i < 3; i++) hostVoteCounts[i] = 0;
+    hostVoteVoterIds.resize(0);
+    hostVoteIdx = -1;
+    hostVoteEnd = now + 15.0;
+    PublishVote();
+    voteBuiltNonce = "";
+    voteStyledChoice = -2;
+    Log::Info("BALLASTLIVE vote opened candidates=" + hostCandCount);
+}
+
+void FinishVote() {
+    if (!Hosting() || hostVote == "") return;
+    int bestIdx = 0;
+    int bestCount = -1;
+    for (int i = 0; i < hostCandCount; i++) {
+        int c = i < int(hostVoteCounts.length()) ? hostVoteCounts[i] : 0;
+        if (c > bestCount) { bestCount = c; bestIdx = i; }
+    }
+    if (hostVoteIdx >= 0 && hostVoteIdx < hostCandCount) {
+        int hc = hostVoteIdx < int(hostVoteCounts.length()) ? hostVoteCounts[hostVoteIdx] : 0;
+        if (hc == bestCount) bestIdx = hostVoteIdx;
+    }
+    string kind = hostCandKind[bestIdx];
+    string id = hostCandId[bestIdx];
+    string name = hostCandName[bestIdx];
+    for (int i = int(playlistId.length()) - 1; i >= 0; i--) {
+        if (i < int(playlistKind.length()) && playlistKind[i] == kind && playlistId[i] == id) {
+            playlistKind.removeAt(i);
+            playlistId.removeAt(i);
+            playlistName.removeAt(i);
+            break;
+        }
+    }
+    hostVote = "";
+    hostCandCount = 0;
+    hostVoteIdx = -1;
+    hostVoteEnd = -1;
+    hostVoteVoterIds.resize(0);
+    PublishVote();
+    selKind = kind;
+    selId = id;
+    selName = name;
+    PublishTrack();
+    Notice("Vote winner: " + selName);
+    Log::Info("BALLASTLIVE vote winner " + selName + " (" + kind + ":" + id + ")");
+    HostStart();
+}
+
+void UpdateVote(double now) {
+    if (Hosting() && hostVote != "") {
+        bool allVoted = memberIds.length() > 0 && hostVoteVoterIds.length() >= memberIds.length();
+        if (allVoted || now >= hostVoteEnd) FinishVote();
+    }
+    string nonce = VoteNonce();
+    if (nonce != voteSeenNonce) {
+        voteSeenNonce = nonce;
+        voteBuiltNonce = "";
+        voteStyledChoice = -2;
+        myVoteIndex = -1;
+        pendingVoteMsg = "";
+        if (nonce != "") lastVoteImagePoll = -100;
+    }
+    if (!Hosting() && pendingVoteMsg != "") {
+        if (nonce == "" || !InLobby()) pendingVoteMsg = "";
+        else if (SendRaw(pendingVoteMsg)) pendingVoteMsg = "";
+    }
+}
+
+void HandleBlobMessage(const string &in from, array<string>@ p, double now) {
+    if (p[1] == "B" && p.length() >= 4) {
+        int total = int(parseInt(p[2]));
+        string dig = p[3];
+        if (total <= 0 || total > MAX_BLOB || dig.length() != 64) return;
+        ReplayBlob@ b = EnsureBlob(from);
+        b.total = total;
+        b.digest = dig;
+        b.data = "";
+        b.json = "";
+        b.done = false;
+        b.lastAt = now;
+    } else if (p[1] == "C" && p.length() >= 4) {
+        ReplayBlob@ b = FindBlob(from);
+        if (b is null || b.done || b.total <= 0) return;
+        int off = int(parseInt(p[2]));
+        string chunk = p[3];
+        if (off == int(b.data.length()) && b.data.length() + chunk.length() <= uint(b.total)) {
+            b.data += chunk;
+            b.lastAt = now;
+        }
+    } else if (p[1] == "Z" && p.length() >= 3) {
+        ReplayBlob@ b = FindBlob(from);
+        if (b is null || b.done) return;
+        if (b.data.length() != uint(b.total) || p[2] != b.digest) return;
+        string raw = Data::Unpack(b.data);
+        if (raw != "" && Data::Digest(raw) == b.digest) {
+            b.json = raw;
+            b.done = true;
+        }
+        b.lastAt = now;
+    }
+}
+
+void ReceiveMessages(double now) {
+    string from, message;
+    while (Together::NextPluginMessage(from, message)) {
+        if (from == Together::OwnId()) continue;
+        array<string>@ p = message.split("|");
+        if (p.length() < 2 || p[0] != LOBBY_MARK) continue;
+        FriendGhost@ g = EnsureGhost(from);
+        g.lastSeen = now;
+        if (p[1] == "T" && p.length() == 16) {
+            HandleTelemetry(g, p, now);
+        } else if (p[1] == "E" && p.length() >= 4) {
+            g.errNonce = p[2];
+            g.errText = p[3];
+        } else if (p[1] == "V" && p.length() >= 4) {
+            if (Hosting() && p[2] == hostVote) HostRecordVote(from, int(parseInt(p[3])));
+        } else if (p[1] == "B" || p[1] == "C" || p[1] == "Z") {
+            HandleBlobMessage(from, p, now);
+        }
     }
 }
 
@@ -752,7 +1808,13 @@ void UpdateLoading(double now) {
                 SendErr(expectedNonce, st);
             }
             localPhase = PHASE_LOBBY;
-            if (Hosting()) { PublishPhase("lobby", ""); Together::SetLobbyData("fg_nonce", ""); hostNonce = ""; }
+            if (Hosting()) {
+                hostMatch = "idle";
+                PublishPhase("lobby", "");
+                PublishMatch();
+                Together::SetLobbyData("fg_nonce", "");
+                hostNonce = "";
+            }
             return;
         }
     }
@@ -761,7 +1823,6 @@ void UpdateLoading(double now) {
         myTrackKey = Race::TrackKey();
         myTrackHash = TrackHash(myTrackKey);
         lastTelemetryAt = -100;
-        lastReadySent = -100;
         Log::Info("BALLASTLIVE map loaded: " + myTrackKey + " hash=" + myTrackHash);
         if (window.visible) window.visible = false;
         return;
@@ -771,6 +1832,13 @@ void UpdateLoading(double now) {
         Notice("Still loading" + (st != "" ? " (" + st + ")" : "") + "...");
         loadingSince = now;
     }
+}
+
+void StartHostMatchIfNeeded() {
+    if (!Hosting()) return;
+    // Non-casual matches leave "pending" only when the host's own race becomes active
+    // (the host presses Play and the game's countdown ends), so the timer and round start together.
+    if (hostMode == MODE_CASUAL && hostMatch == "pending") SetHostMatch("idle");
 }
 
 void CheckHostReady(double now) {
@@ -787,9 +1855,11 @@ void CheckHostReady(double now) {
     }
     if (ready >= need) {
         PublishPhase("playing", hostNonce);
+        StartHostMatchIfNeeded();
         Log::Info("BALLASTLIVE all players on the map; playing");
     } else if (now - startedAt > 90) {
         PublishPhase("playing", hostNonce);
+        StartHostMatchIfNeeded();
         Notice("Some friends are still loading; continuing anyway.");
     }
 }
@@ -805,8 +1875,18 @@ void UpdateTrackCache() {
     }
 }
 
+bool TelemetryAllowed() {
+    if (!InLobby()) return false;
+    if (Voting()) return false;
+    string ms = MatchState();
+    if (ms == "replay") return false;
+    // Competitive results stay open to late finishes, so keep reporting best times until the host moves on.
+    if (ms == "results" && ActiveMode() != MODE_COMPETITIVE) return false;
+    return true;
+}
+
 void SendTelemetry(double now) {
-    if (!InLobby()) return;
+    if (!TelemetryAllowed()) return;
     if (!Race::OnTrack() || myTrackHash == "") return;
     if (now - lastTelemetryAt < TELEMETRY_INTERVAL) return;
     double x = 0, y = 0, z = 0;
@@ -822,90 +1902,34 @@ void SendTelemetry(double now) {
     if (elapsed < 0 || !Finite(elapsed)) elapsed = 0;
     int cp = Race::CurrentCheckpoint();
     int total = Race::CheckpointCount();
+    string bestText = localBest > 0 ? formatFloat(localBest, "", 0, 3) : "0";
     string msg = LOBBY_MARK + "|T|" + telemetrySeq + "|" + myTrackHash + "|" + state + "|" +
         formatFloat(elapsed, "", 0, 2) + "|" +
         formatFloat(x, "", 0, 1) + "|" + formatFloat(y, "", 0, 1) + "|" + formatFloat(z, "", 0, 1) + "|" +
         formatFloat(vx, "", 0, 1) + "|" + formatFloat(vy, "", 0, 1) + "|" + formatFloat(vz, "", 0, 1) + "|" +
-        cp + "|" + total;
+        cp + "|" + total + "|" + bestText + "|" + localRoundStatus;
     if (SendRaw(msg)) {
         telemetrySeq++;
         lastTelemetryAt = now;
     }
 }
 
-void HandleTelemetry(FriendGhost@ g, array<string>@ p, double now) {
-    if (p.length() != 14) return;
-    if (p[3] == "" || p[3].length() > 64) return;
-    double x = parseFloat(p[6]), y = parseFloat(p[7]), z = parseFloat(p[8]);
-    double vx = parseFloat(p[9]), vy = parseFloat(p[10]), vz = parseFloat(p[11]);
-    if (!Finite(x) || !Finite(y) || !Finite(z) || !Finite(vx) || !Finite(vy) || !Finite(vz)) return;
-    bool sameTrack = g.hasPos && g.trackHash == p[3] && g.lastRecv > 0 && (now - g.lastRecv) < 0.6;
-    if (sameTrack) {
-        double curX, curY, curZ;
-        GhostPos(g, now, curX, curY, curZ);
-        g.prevX = curX; g.prevY = curY; g.prevZ = curZ;
-        g.segStart = now;
-        g.segDur = 0.16;
-    } else {
-        g.prevX = x; g.prevY = y; g.prevZ = z;
-        g.segStart = now;
-        g.segDur = 0.05;
-    }
-    if (g.trackHash != p[3]) {
-        if (g.trailId != 0) { Draw::Remove(g.trailId); g.trailId = 0; }
-        g.trail.resize(0);
-    }
-    g.targetX = x; g.targetY = y; g.targetZ = z;
-    g.velX = vx; g.velY = vy; g.velZ = vz;
-    g.trackHash = p[3];
-    g.lastRecv = now;
-    g.lastSeen = now;
-    g.seq = int(parseInt(p[2]));
-    g.state = int(parseInt(p[4]));
-    g.cp = int(parseInt(p[12]));
-    g.cpTotal = int(parseInt(p[13]));
-    g.hasPos = true;
-    g.errNonce = "";
-    g.errText = "";
-    g.trail.insertLast(x);
-    g.trail.insertLast(y);
-    g.trail.insertLast(z);
-    while (g.trail.length() > 24 * 3) {
-        g.trail.removeAt(0);
-        g.trail.removeAt(0);
-        g.trail.removeAt(0);
-    }
-    if (g.trail.length() >= 6 && now - g.lastTrail > 0.08) {
-        g.lastTrail = now;
-        double r, gg, b;
-        Palette(g.color, r, gg, b);
-        if (g.trailId == 0) g.trailId = Draw::Tube(g.trail, 3.0, float(r), float(gg), float(b), false, 0.55f);
-        else Draw::Retube(g.trailId, g.trail, 3.0);
-    }
-}
-
-void ReceiveMessages(double now) {
-    string from, message;
-    while (Together::NextPluginMessage(from, message)) {
-        if (from == Together::OwnId()) continue;
-        array<string>@ p = message.split("|");
-        if (p.length() < 2 || p[0] != LOBBY_MARK) continue;
-        FriendGhost@ g = EnsureGhost(from);
-        g.lastSeen = now;
-        if (p[1] == "T" && p.length() == 14) {
-            HandleTelemetry(g, p, now);
-        } else if (p[1] == "E" && p.length() >= 4) {
-            g.errNonce = p[2];
-            g.errText = p[3];
-        }
-    }
-}
-
 void UpdateGhostVisuals(double now) {
+    string ms = MatchState();
+    bool liveAllowed = InLobby() && !Voting() && ms != "results" && ms != "replay";
+    if (!liveAllowed) {
+        for (uint i = 0; i < ghosts.length(); i++) HideGhostShapes(ghosts[i]);
+        for (uint k = 0; k < labelWindows.length(); k++) {
+            if (labelWindows[k] !is null && labelWindows[k].visible) labelWindows[k].visible = false;
+        }
+        return;
+    }
+    bool elim = ActiveMode() == MODE_ELIMINATION && ms == "running";
     int slot = 0;
     for (uint i = 0; i < ghosts.length(); i++) {
         FriendGhost@ g = ghosts[i];
-        bool live = myTrackHash != "" && g.hasPos && g.trackHash == myTrackHash && (now - g.lastRecv) <= STALE_SECONDS;
+        bool hiddenRound = elim && g.roundStatus != 0;
+        bool live = myTrackHash != "" && g.hasPos && g.trackHash == myTrackHash && (now - g.lastRecv) <= STALE_SECONDS && !hiddenRound;
         if (!live) {
             HideGhostShapes(g);
             continue;
@@ -998,24 +2022,141 @@ void HandleUiInput(double now) {
             Notice("Joining lobby...");
         }
     }
-    if (nextOfficialButton.Clicked() && Hosting()) SelectOfficialNext();
-    if ((workshopSelectButton.Clicked() || workshopInput.Submitted()) && Hosting()) SelectWorkshop();
-    if (workshopListButton.Clicked() && Hosting()) OpenWorkshopPicker();
+
+    if (Hosting() && InLobby()) {
+        bool idleOk = hostMatch == "idle" || hostMatch == "results";
+        if (modeCasualButton.Clicked() && idleOk && hostMode != MODE_CASUAL) {
+            hostMode = MODE_CASUAL;
+            hostRound = 0;
+            hostElimRoundDone = false;
+            hostMatch = "idle";
+            PublishRules();
+            PublishMatch();
+            Notice("Mode: Casual");
+        }
+        if (modeCompButton.Clicked() && idleOk && hostMode != MODE_COMPETITIVE) {
+            hostMode = MODE_COMPETITIVE;
+            hostRound = 0;
+            hostElimRoundDone = false;
+            hostMatch = "idle";
+            PublishRules();
+            PublishMatch();
+            Notice("Mode: Competitive");
+        }
+        if (modeElimButton.Clicked() && idleOk && hostMode != MODE_ELIMINATION) {
+            hostMode = MODE_ELIMINATION;
+            hostRound = 0;
+            hostElimRoundDone = false;
+            hostMatch = "idle";
+            PublishRules();
+            PublishMatch();
+            Notice("Mode: Elimination");
+        }
+        if (hostMode == MODE_COMPETITIVE && idleOk) {
+            for (uint i = 0; i < limitPresets.length(); i++) {
+                if (limitPresets[i].Clicked()) {
+                    hostLimit = LimitPresetValue(i);
+                    PublishRules();
+                    Notice("Time limit: " + (hostLimit / 60) + " min");
+                }
+            }
+            if (limitApply.Clicked() || limitInput.Submitted()) {
+                string txt = Trim(limitInput.typed);
+                if (txt == "" || txt.findFirstNotOf("0123456789") >= 0) Notice("Enter minutes (1-60).");
+                else {
+                    int mins = int(parseInt(txt));
+                    if (mins < 1 || mins > 60) Notice("Enter minutes (1-60).");
+                    else {
+                        hostLimit = mins * 60;
+                        PublishRules();
+                        Notice("Time limit: " + mins + " min");
+                    }
+                }
+            }
+        }
+        if (hostMode == MODE_ELIMINATION && idleOk) {
+            for (uint i = 0; i < roundsPresets.length(); i++) {
+                if (roundsPresets[i].Clicked()) {
+                    hostRounds = RoundsPresetValue(i);
+                    PublishRules();
+                    Notice("Elimination rounds: " + hostRounds);
+                }
+            }
+        }
+        if (addPlaylistButton.Clicked()) PlaylistAddSelected();
+        if (clearPlaylistButton.Clicked()) PlaylistClear();
+        if (voteButton.Clicked()) OpenVote();
+        if (endRoundButton.Clicked() && hostMatch == "running") {
+            if (hostMode == MODE_ELIMINATION) HostEndElimRound();
+            else if (hostMode == MODE_COMPETITIVE) {
+                SetHostMatch("results");
+                Notice("Match ended.");
+            }
+        }
+        if (nextOfficialButton.Clicked()) SelectOfficialNext();
+        if ((workshopSelectButton.Clicked() || workshopInput.Submitted())) SelectWorkshop();
+        if (workshopListButton.Clicked()) OpenWorkshopPicker();
+        if (startButton.Clicked() && hostPhase != "loading" && !Voting() && hostMatch == "idle") HostStart();
+        if (continueButton.Clicked() && hostPhase == "loading") {
+            PublishPhase("playing", hostNonce);
+            StartHostMatchIfNeeded();
+            Notice("Continuing; friends still loading can still join.");
+        }
+        if (backButton.Clicked() && hostPhase != "lobby") {
+            localPhase = PHASE_LOBBY;
+            hostMatch = "idle";
+            hostRound = 0;
+            hostElimRoundDone = false;
+            localRoundStatus = 0;
+            localElimOut = false;
+            localBest = -1;
+            matchRunning = false;
+            hostVote = "";
+            hostCandCount = 0;
+            PublishPhase("lobby", "");
+            PublishMatch();
+            PublishVote();
+            Together::SetLobbyData("fg_nonce", "");
+            hostNonce = "";
+            Notice("Back in lobby. Pick a track and press Start when ready.");
+        }
+    }
+
     if (workshopWindow.visible) {
-        if (workshopCloseButton.Clicked()) workshopWindow.visible = false;
+        if (workshopCloseButton.Clicked()) { workshopWindow.visible = false; window.visible = true; }
         if (workshopRefreshButton.Clicked()) {
             LoadInstalledList();
             workshopPage = 0;
+            usingSteamList = false;
+            fallbackIndex = 0;
+            steamQuery = -1;
+            if (installedIds.length() == 0) StartSteamFallback();
+            else Notice("Reloaded installed workshop list (" + int(installedIds.length()) + " maps).");
             BuildWorkshopList();
-            Notice("Reloaded installed workshop list (" + int(installedIds.length()) + " maps).");
         }
-        if (workshopPrevButton.Clicked() && workshopPage > 0) {
-            workshopPage--;
-            BuildWorkshopList();
+        if (!usingSteamList) {
+            string q = workshopSearchInput.typed;
+            if (q != lastWorkshopSearch) {
+                lastWorkshopSearch = q;
+                workshopPage = 0;
+                BuildWorkshopList();
+            }
         }
-        if (workshopNextButton.Clicked() && workshopPage + 1 < workshopPages) {
-            workshopPage++;
-            BuildWorkshopList();
+        if (workshopPrevButton.Clicked()) {
+            if (usingSteamList) {
+                if (steamPage > 1) { StartSteamQuery(steamListName, steamPage - 1); BuildWorkshopList(); }
+            } else if (workshopPage > 0) {
+                workshopPage--;
+                BuildWorkshopList();
+            }
+        }
+        if (workshopNextButton.Clicked()) {
+            if (usingSteamList) {
+                if (steamPage < steamPages) { StartSteamQuery(steamListName, steamPage + 1); BuildWorkshopList(); }
+            } else if (workshopPage + 1 < workshopPages) {
+                workshopPage++;
+                BuildWorkshopList();
+            }
         }
         for (uint i = 0; i < pickerButtons.length(); i++) {
             if (pickerButtons[i].Clicked()) {
@@ -1023,24 +2164,464 @@ void HandleUiInput(double now) {
                 string title = i < pickerTitles.length() ? pickerTitles[i] : "";
                 SelectWorkshopById(id, title);
                 workshopWindow.visible = false;
+                window.visible = true;
                 break;
             }
         }
     }
-    if (startButton.Clicked() && Hosting()) HostStart();
-    if (continueButton.Clicked() && Hosting() && hostPhase == "loading") {
-        PublishPhase("playing", hostNonce);
-        Notice("Continuing; friends still loading can still join.");
+
+    if (voteWindow.visible) {
+        int n = CandCount();
+        for (int i = 0; i < 3; i++) {
+            if (voteButtons[i].Clicked() && i < n) {
+                if (Hosting()) {
+                    if (hostVoteIdx < 0) {
+                        hostVoteIdx = i;
+                        HostRecordVote(Together::OwnId(), i);
+                    }
+                } else {
+                    string nonce = VoteNonce();
+                    if (myVoteIndex < 0) {
+                        myVoteIndex = i;
+                        pendingVoteMsg = LOBBY_MARK + "|V|" + nonce + "|" + i;
+                    }
+                }
+            }
+        }
+        if (voteEndButton.Clicked() && Hosting()) FinishVote();
     }
-    if (backButton.Clicked() && Hosting() && hostPhase != "lobby") {
-        localPhase = PHASE_LOBBY;
-        PublishPhase("lobby", "");
-        Together::SetLobbyData("fg_nonce", "");
-        hostNonce = "";
-        Notice("Back in lobby. Pick a track and press Start when ready.");
+
+    if (resultsWindow.visible) {
+        if (Hosting()) {
+            if (resultsReplayButton.Clicked() && hostMode == MODE_COMPETITIVE) {
+                if (!AllBlobsReady() && now - resultsAt < 8.0) {
+                    Notice("Still receiving best-run replays (" + BlobsReady() + "/" + BlobsExpected() + ")...");
+                } else if (BlobsExpected() == 0) {
+                    Notice("No finished runs to preview.");
+                } else {
+                    SetHostMatch("replay");
+                }
+            }
+            if (resultsVoteButton.Clicked()) OpenVote();
+            if (resultsNextButton.Clicked() && hostMode == MODE_ELIMINATION) {
+                HostStart();
+            }
+            if (resultsBackButton.Clicked()) {
+                hostMatch = "idle";
+                hostPhase = "lobby";
+                hostNonce = "";
+                hostRound = 0;
+                hostElimRoundDone = false;
+                localPhase = PHASE_LOBBY;
+                localRoundStatus = 0;
+                localElimOut = false;
+                localBest = -1;
+                matchRunning = false;
+                for (uint i = 0; i < ghosts.length(); i++) { ghosts[i].elimOut = false; ghosts[i].roundStatus = 0; ghosts[i].bestTime = 0; }
+                PublishPhase("lobby", "");
+                PublishMatch();
+                Together::SetLobbyData("fg_nonce", "");
+                PublishVote();
+                Notice("Back in lobby.");
+                window.visible = true;
+            }
+        }
     }
     if (rosterChanged) lastRosterAt = -100;
 }
+
+void HandleGlobalTimers(double now) {
+    string inv = Together::TakeInvite();
+    if (inv != "" && !InLobby()) {
+        Together::JoinLobby(inv);
+        Notice("Joining invited lobby...");
+    }
+    if (foundStartedAt >= 0 && !Together::Searching()) {
+        foundStartedAt = -1;
+        foundIds.resize(0);
+        foundLabels.resize(0);
+        int n = Together::FoundCount();
+        for (int i = 0; i < n; i++) {
+            if (Together::FoundData(i, "fg") != "1") continue;
+            string id = Together::FoundId(i);
+            if (id == "") continue;
+            string h = Together::FoundData(i, "fg_host");
+            if (h == "") h = "Friend";
+            string tr = Together::FoundData(i, "fg_name");
+            if (tr == "") tr = "no track yet";
+            foundIds.insertLast(id);
+            foundLabels.insertLast(Shorten(h + " - " + tr, 36));
+            uint slot = foundIds.length() - 1;
+            if (slot < foundButtons.length()) foundButtons[slot].label = foundLabels[slot];
+            if (foundIds.length() >= uint(MAX_FOUND)) break;
+        }
+        if (foundIds.length() == 0) Notice("No joinable Ballest Live lobbies found.");
+        else Notice("Found " + int(foundIds.length()) + " joinable lobby(s).");
+    }
+    if (pendingWorkshopQuery >= 0) {
+        string st = Workshop::State(pendingWorkshopQuery);
+        if (st == "done") {
+            if (Workshop::Count(pendingWorkshopQuery) > 0) {
+                string t = Workshop::Title(pendingWorkshopId);
+                if (t != "" && Hosting() && selKind == "workshop" && selId == pendingWorkshopId) {
+                    selName = t;
+                    PublishTrack();
+                }
+            }
+            pendingWorkshopQuery = -1;
+        } else if (st.findFirst("error") == 0) {
+            pendingWorkshopQuery = -1;
+        }
+    }
+    if (steamQuery >= 0 && workshopWindow.visible) {
+        string st = Workshop::State(steamQuery);
+        if (st == "done") {
+            int q = steamQuery;
+            steamQuery = -1;
+            int cnt = Workshop::Count(q);
+            int total = Workshop::Total(q);
+            if (cnt == 0 && total == 0 && fallbackIndex < 2) {
+                fallbackIndex++;
+                StartSteamQuery(FallbackListName(fallbackIndex), 1);
+                BuildWorkshopList();
+                return;
+            }
+            steamIds.resize(0);
+            steamTitles.resize(0);
+            for (int i = 0; i < cnt; i++) {
+                string id = Workshop::Id(q, i);
+                string title = Workshop::Title(id);
+                if (title == "") title = "Workshop " + id;
+                steamIds.insertLast(id);
+                steamTitles.insertLast(title);
+            }
+            steamTotal = total > 0 ? total : cnt;
+            steamPages = (steamTotal + WORKSHOP_PAGE_SIZE - 1) / WORKSHOP_PAGE_SIZE;
+            if (steamPages < 1) steamPages = 1;
+            if (steamPage > steamPages) steamPage = steamPages;
+            BuildWorkshopList();
+        } else if (st.findFirst("error") == 0) {
+            steamQuery = -1;
+            if (fallbackIndex < 2) {
+                fallbackIndex++;
+                StartSteamQuery(FallbackListName(fallbackIndex), 1);
+            }
+            BuildWorkshopList();
+        }
+    }
+    if (workshopDetailsQuery >= 0) {
+        string st = Workshop::State(workshopDetailsQuery);
+        if (st == "done" || st.findFirst("error") == 0) {
+            Workshop::Forget(workshopDetailsQuery);
+            workshopDetailsQuery = -1;
+        }
+    }
+}
+
+void RefreshWorkshopPreview(double now) {
+    int hovered = -1;
+    for (uint i = 0; i < pickerButtons.length(); i++) {
+        if (pickerButtons[i] !is null && pickerButtons[i].hovered) { hovered = int(i); break; }
+    }
+    string kind = "";
+    string id = "";
+    string shownTitle = "";
+    string prefix = "Selected: ";
+    if (hovered >= 0 && uint(hovered) < pickerIds.length()) {
+        kind = "workshop";
+        id = pickerIds[hovered];
+        shownTitle = hovered < int(pickerTitles.length()) ? pickerTitles[hovered] : ("Workshop " + id);
+        prefix = "Hover: ";
+    } else if (selKind != "" && selId != "") {
+        kind = selKind;
+        id = selId;
+        shownTitle = selName != "" ? selName : id;
+    }
+    string label = shownTitle == "" ? "Hover a map to preview it" : prefix + shownTitle;
+    if (workshopPreviewText.text != label) workshopPreviewText.text = label;
+    string key = kind + ":" + id;
+    if (key != workshopPreviewKey) {
+        workshopPreviewKey = key;
+        workshopPreviewPath = "";
+        lastWorkshopPreviewPoll = -100;
+    }
+    if (id != "" && workshopPreviewPath == "" && now - lastWorkshopPreviewPoll > 0.6) {
+        lastWorkshopPreviewPoll = now;
+        string p = TrackImagePath(kind, id);
+        if (p != "") workshopPreviewPath = p;
+    }
+    bool have = workshopPreviewPath != "";
+    if (have && workshopPreviewImage.path != workshopPreviewPath) workshopPreviewImage.path = workshopPreviewPath;
+    if (workshopPreviewImage.visible != have) workshopPreviewImage.visible = have;
+}
+
+void RefreshWorkshopHeader() {
+    bool steamLoading = usingSteamList && steamQuery >= 0;
+    if (workshopSearchInput.visible != (!usingSteamList)) workshopSearchInput.visible = !usingSteamList;
+    if (steamLoading) workshopPageText.text = "Loading...";
+}
+
+void StyleModeButton(UI::Button@ b, bool active) {
+    if (active) Highlight(b);
+    else Secondary(b);
+}
+
+void UpdateTrackImage(double now) {
+    string kind = Hosting() ? selKind : Together::LobbyData("fg_kind");
+    string id = Hosting() ? selId : Together::LobbyData("fg_id");
+    if (!InLobby() || kind == "" || id == "") {
+        if (trackImage.visible) trackImage.visible = false;
+        return;
+    }
+    if (kind != imageForKind || id != imageForId) {
+        imageForKind = kind;
+        imageForId = id;
+        imagePath = TrackImagePath(kind, id);
+        lastImagePoll = now;
+    } else if (imagePath == "" && now - lastImagePoll > 1.2) {
+        lastImagePoll = now;
+        imagePath = TrackImagePath(kind, id);
+    }
+    if (imagePath != "") {
+        if (trackImage.path != imagePath) trackImage.path = imagePath;
+        if (!trackImage.visible) trackImage.visible = true;
+    } else if (trackImage.visible) trackImage.visible = false;
+}
+
+void RefreshVote(double now) {
+    string nonce = VoteNonce();
+    int n = CandCount();
+    bool rebuild = voteBuiltNonce != nonce;
+    if (rebuild) {
+        voteBuiltNonce = nonce;
+        voteStyledChoice = -2;
+        lastVoteImagePoll = -100;
+        for (int i = 0; i < 3; i++) {
+            if (uint(i) < voteImagePaths.length()) voteImagePaths[i] = "";
+            voteImages[i].visible = false;
+            bool vis = i < n;
+            if (voteButtons[i].visible != vis) voteButtons[i].visible = vis;
+            if (vis) {
+                string name = CandName(i);
+                string label = "Vote: " + Shorten(name, 42);
+                voteButtons[i].label = label;
+                voteButtons[i].SetTooltip(name);
+                voteCountTexts[i].text = VoteCount(i) + " vote(s)";
+                voteCountTexts[i].visible = true;
+            } else {
+                voteCountTexts[i].visible = false;
+            }
+        }
+        voteTitleText.text = "Vote Next Map";
+    }
+    int chosen = Hosting() ? hostVoteIdx : myVoteIndex;
+    if (chosen != voteStyledChoice) {
+        voteStyledChoice = chosen;
+        for (int i = 0; i < 3; i++) StyleModeButton(voteButtons[i], i == chosen);
+    }
+    bool pollImages = rebuild || (now - lastVoteImagePoll > 1.0);
+    if (pollImages) lastVoteImagePoll = now;
+    for (int i = 0; i < n && i < 3; i++) {
+        string ct = VoteCount(i) + " vote(s)";
+        if (voteCountTexts[i].text != ct) voteCountTexts[i].text = ct;
+        if (pollImages) {
+            string path = TrackImagePath(CandKind(i), CandId(i));
+            if (uint(i) >= voteImagePaths.length()) voteImagePaths.insertLast("");
+            if (path != "" && voteImagePaths[i] != path) {
+                voteImagePaths[i] = path;
+                voteImages[i].path = path;
+            }
+        }
+        bool have = voteImagePaths.length() > uint(i) && voteImagePaths[i] != "";
+        if (voteImages[i].visible != have) voteImages[i].visible = have;
+    }
+    string status = Hosting() ? "Click a map to vote. Voting ends when everyone votes or after 15s." : "Click a map to vote. Waiting for the host to finish voting.";
+    if (voteStatusText.text != status) voteStatusText.text = status;
+    if (voteEndButton.visible != Hosting()) voteEndButton.visible = Hosting();
+}
+
+bool ElimMatchOver(int survivors) {
+    if (ActiveRound() >= ActiveRounds()) return true;
+    if (memberIds.length() >= 2 && survivors <= 1) return true;
+    return false;
+}
+
+string CompRankingBody(bool forHud) {
+    int count = int(memberIds.length());
+    array<string> names;
+    array<double> times;
+    names.resize(count);
+    times.resize(count);
+    for (int i = 0; i < count; i++) {
+        string id = memberIds[i];
+        names[i] = i < int(memberNames.length()) ? memberNames[i] : id;
+        if (names[i] == "") names[i] = id;
+        times[i] = BestFor(id);
+    }
+    array<bool> used;
+    used.resize(count);
+    for (int i = 0; i < count; i++) used[i] = false;
+    int limit = forHud ? 8 : count;
+    array<string> lines;
+    for (int rank = 0; rank < count && int(lines.length()) < limit; rank++) {
+        int best = -1;
+        for (int i = 0; i < count; i++) {
+            if (used[i]) continue;
+            if (best < 0) { best = i; continue; }
+            double ti = times[i], tb = times[best];
+            if (ti > 0 && (tb <= 0 || ti < tb)) best = i;
+        }
+        if (best < 0) break;
+        used[best] = true;
+        string line = "";
+        if (forHud) {
+            string t = times[best] > 0 ? formatFloat(times[best], "", 0, 3) : "-";
+            line = names[best] + "   " + t;
+        } else if (times[best] > 0) {
+            line = "" + (rank + 1) + ". " + names[best] + "   " + formatFloat(times[best], "", 0, 3);
+        } else {
+            line = "-. " + names[best] + "   DNF";
+        }
+        lines.insertLast(line);
+    }
+    string body = "";
+    for (uint i = 0; i < lines.length(); i++) body += lines[i] + (i + 1 < lines.length() ? "\n" : "");
+    if (forHud && count > limit) body += "\n+" + (count - limit) + " more";
+    return body;
+}
+
+string BuildResultsText() {
+    string mode = ActiveMode();
+    int count = int(memberIds.length());
+    array<string> names;
+    array<double> times;
+    array<int> statuses;
+    names.resize(count);
+    times.resize(count);
+    statuses.resize(count);
+    for (int i = 0; i < count; i++) {
+        string id = memberIds[i];
+        names[i] = i < int(memberNames.length()) ? memberNames[i] : id;
+        if (names[i] == "") names[i] = id;
+        times[i] = BestFor(id);
+        statuses[i] = StatusFor(id);
+    }
+    string result = "";
+    if (mode == MODE_ELIMINATION) {
+        result = "Round " + ActiveRound() + " / " + ActiveRounds() + "\n";
+        for (int i = 0; i < count; i++) {
+            string st = "";
+            if (statuses[i] == 1) st = "FINISHED  " + formatFloat(times[i], "", 0, 3);
+            else if (statuses[i] == 2) st = "OUT";
+            else st = "-";
+            result += names[i] + "   " + st + (i + 1 < count ? "\n" : "");
+        }
+        int survivors = 0;
+        double winTime = 0;
+        string winner = "";
+        for (int i = 0; i < count; i++) {
+            if (statuses[i] == 1) {
+                survivors++;
+                if (winTime <= 0 || times[i] < winTime) { winTime = times[i]; winner = names[i]; }
+            }
+        }
+        if (ElimMatchOver(survivors)) {
+            result += "\nMatch over";
+            if (survivors == 1) result += " - winner: " + winner + " (" + formatFloat(winTime, "", 0, 3) + ")";
+            else if (survivors > 1 && winTime > 0) result += " - best time: " + winner + " (" + formatFloat(winTime, "", 0, 3) + ")";
+            else result += " - no survivors";
+        }
+        return result;
+    }
+    return CompRankingBody(false);
+}
+
+void RefreshResults(double now) {
+    string mode = ActiveMode();
+    string body = BuildResultsText();
+    if (resultsBodyText.text != body) resultsBodyText.text = body;
+    string title = mode == MODE_ELIMINATION ? "Elimination Results" : "Competitive Results";
+    if (resultsTitleText.text != title) resultsTitleText.text = title;
+    bool host = Hosting();
+    int expected = BlobsExpected();
+    int ready = BlobsReady();
+    string status = "";
+    int alive = 0;
+    for (uint i = 0; i < memberIds.length(); i++) if (StatusFor(memberIds[i]) == 1) alive++;
+    bool elimMore = false;
+    if (mode == MODE_COMPETITIVE) {
+        string rep = expected > 0 ? ("Best-run replays: " + ready + "/" + expected + " shared.") : "No finished runs yet.";
+        status = "Time is up! Runs already in progress at time-up can still finish. " + rep;
+        if (!host) status += " Waiting for the host.";
+    } else {
+        bool matchOver = ElimMatchOver(alive);
+        elimMore = host && !matchOver;
+        if (matchOver) status = "Match complete.";
+        else if (host) status = "Press Next Round to continue, or Vote Next Map.";
+        else status = "Waiting for the host to continue.";
+    }
+    if (resultsStatusText.text != status) resultsStatusText.text = status;
+    bool showReplay = host && mode == MODE_COMPETITIVE;
+    if (resultsReplayButton.visible != showReplay) resultsReplayButton.visible = showReplay;
+    bool hasPlaylist = playlistId.length() >= 2;
+    bool showVote = host && hasPlaylist;
+    if (resultsVoteButton.visible != showVote) resultsVoteButton.visible = showVote;
+    if (resultsNextButton.visible != elimMore) resultsNextButton.visible = elimMore;
+    if (resultsBackButton.visible != host) resultsBackButton.visible = host;
+}
+
+void RefreshHud(double now) {
+    string mode = ActiveMode();
+    string ms = MatchState();
+    bool host = Hosting();
+    string title = "";
+    string body = "";
+    if (mode == MODE_COMPETITIVE) {
+        if (ms == "replay") {
+            title = "Best Runs Preview";
+        } else if (ms == "pending") {
+            title = host ? "Competitive   You press Play - 3s head start, then the clock starts" : "Competitive   waiting for the host to start";
+        } else if (now < compStartAt) {
+            int secs = int(Math::ceil(compStartAt - now));
+            if (secs < 1) secs = 1;
+            title = "Competitive   starting in " + secs + "s";
+            if (compFalseStart) title += "   false start - press Backspace to restart";
+            else if (!Race::IsActive() && !Race::IsComplete()) title += "   press Play!";
+        } else {
+            double left = compDeadline - now;
+            if (left < 0) left = 0;
+            int secs = int(Math::ceil(left));
+            int mins = secs / 60;
+            int rem = secs % 60;
+            string mm = "" + mins;
+            string ss = rem < 10 ? "0" + rem : "" + rem;
+            title = "Competitive   " + mm + ":" + ss + " left";
+            if (localBest > 0) title += "   your best " + formatFloat(localBest, "", 0, 3);
+            else if (compFalseStart) title += "   false start - press Backspace to restart";
+            else if (!Race::IsActive() && !Race::IsComplete()) title += "   press Play!";
+        }
+        body = CompRankingBody(true);
+    } else if (mode == MODE_ELIMINATION) {
+        title = "Elimination   Round " + ActiveRound() + "/" + ActiveRounds();
+        if (ms == "pending") title += host ? "   You press Play to start" : "   waiting for the host to start";
+        else if (localElimOut) title += "   -   You are OUT (spectating)";
+        else if (localRoundStatus == 1) title += "   -   Finished (" + formatFloat(localBest, "", 0, 3) + ")";
+        int count = int(memberIds.length());
+        int shown = 0;
+        for (int i = 0; i < count && shown < 8; i++) {
+            string id = memberIds[i];
+            string nm = i < int(memberNames.length()) ? memberNames[i] : id;
+            int st = StatusFor(id);
+            string stText = st == 1 ? "FINISHED " + formatFloat(BestFor(id), "", 0, 3) : st == 2 ? "OUT" : "racing";
+            body += nm + "   " + stText + (i + 1 < count ? "\n" : "");
+            shown++;
+        }
+        if (count > 8) body += "\n+" + (count - 8) + " more";
+    }
+    if (hudTitleText.text != title) hudTitleText.text = title;
+    if (hudBodyText.text != body) hudBodyText.text = body;
+}
+
 
 void Refresh(double now) {
     bool inLobby = InLobby();
@@ -1050,6 +2631,14 @@ void Refresh(double now) {
     string curId = Hosting() ? selId : Together::LobbyData("fg_id");
     string curName = Hosting() ? selName : Together::LobbyData("fg_name");
     string curNonce = Hosting() ? hostNonce : Together::LobbyData("fg_nonce");
+    string mode = ActiveMode();
+    string ms = MatchState();
+    int round = ActiveRound();
+
+    if (now - lastReplayPoll > 0.4) {
+        lastReplayPoll = now;
+        UpdateTrackImage(now);
+    }
 
     string title = "Ballest Live";
     string help = "";
@@ -1058,7 +2647,7 @@ void Refresh(double now) {
         if (state == "creating") help = "Creating Steam lobby...";
         else if (state == "joining") help = "Joining Steam lobby...";
         else if (state.findFirst("error") == 0) help = "Lobby error: " + state;
-        else help = "Host a lobby and invite Steam friends, or join with a code or the friends' lobby list.";
+        else help = "Host a lobby and invite friends or share the code. Anyone with the code can join.";
         track = "No lobby";
     } else {
         title += "   " + lobbyMemberCount + "/" + Together::LobbyMaxPlayers();
@@ -1071,13 +2660,17 @@ void Refresh(double now) {
         }
         if (Hosting()) {
             if (curPhase == "loading") help = "Loading map... waiting for everyone. You can continue without waiting.";
-            else if (curPhase == "playing") help = "Live! Friends on this track show as glowing balls. Pick another track and press Start to pull everyone again.";
-            else help = "Pick an official or workshop track, then press Start to pull everyone in.";
+            else if (ms == "pending") help = "On the start screen: press Play in the game to start the " + (mode == MODE_COMPETITIVE ? "timer." : "round.");
+            else if (ms == "running") help = "Match running. Live balls show friends on this track.";
+            else if (ms == "results") help = "Results are on screen.";
+            else help = "Pick a mode and track, then press Start to pull everyone in.";
         } else {
             string hv = Together::LobbyData("fg_v");
             if (hv != "" && hv != VERSION) help = "Version mismatch: host " + hv + ", you " + VERSION + ".\n";
             if (curPhase == "loading") help += "Host is loading the map...";
-            else if (curPhase == "playing") help += "Live on the host's track! Friends on the same track appear as glowing balls.";
+            else if (ms == "pending") help += "On the start screen - waiting for the host to press Play.";
+            else if (ms == "running") help += "Match running on " + (mode == MODE_COMPETITIVE ? "Competitive" : mode == MODE_ELIMINATION ? "Elimination" : "Casual") + ".";
+            else if (ms == "results") help += "Results are on screen.";
             else help += "Waiting for the host to choose a track and press Start.";
         }
     }
@@ -1086,6 +2679,21 @@ void Refresh(double now) {
     if (detailText.text != help) detailText.text = help;
     if (trackText.text != track) trackText.text = track;
     if (detailText.visible != (help != "")) detailText.visible = help != "";
+
+    if (mode != styledMode) {
+        styledMode = mode;
+        StyleModeButton(modeCasualButton, mode == MODE_CASUAL);
+        StyleModeButton(modeCompButton, mode == MODE_COMPETITIVE);
+        StyleModeButton(modeElimButton, mode == MODE_ELIMINATION);
+    }
+    if (mode == MODE_COMPETITIVE && hostLimit != styledLimit) {
+        styledLimit = hostLimit;
+        for (uint i = 0; i < limitPresets.length(); i++) StyleModeButton(limitPresets[i], LimitPresetValue(i) == hostLimit);
+    }
+    if (mode == MODE_ELIMINATION && hostRounds != styledRounds) {
+        styledRounds = hostRounds;
+        for (uint i = 0; i < roundsPresets.length(); i++) StyleModeButton(roundsPresets[i], RoundsPresetValue(i) == hostRounds);
+    }
 
     if (inLobby && (now - lastRosterAt > 0.2 || rosterChanged)) {
         lastRosterAt = now;
@@ -1099,8 +2707,11 @@ void Refresh(double now) {
             string st = "in lobby";
             if (curPhase == "loading" || curPhase == "playing") {
                 if (id == Together::OwnId()) {
-                    if (Race::OnTrack()) st = "in map";
-                    else if (localPhase == PHASE_LOADING) st = "loading...";
+                    if (Race::OnTrack()) {
+                        st = "in map";
+                        if (ms == "running" && mode == MODE_ELIMINATION) st = localRoundStatus == 1 ? "finished" : localRoundStatus == 2 ? "OUT" : "racing";
+                        else if (ms == "running" && mode == MODE_COMPETITIVE && localBest > 0) st = "best " + formatFloat(localBest, "", 0, 3);
+                    } else if (localPhase == PHASE_LOADING) st = "loading...";
                     else st = "in lobby";
                 } else {
                     FriendGhost@ g = FindGhost(id);
@@ -1108,7 +2719,8 @@ void Refresh(double now) {
                     else if (g !is null && g.hasPos && now - g.lastRecv < 3.0 && g.trackHash != "") {
                         if (g.trackHash == myTrackHash && myTrackHash != "") {
                             st = "on this track";
-                            if (g.cpTotal > 0) st += " (cp " + (g.cp + 1) + "/" + g.cpTotal + ")";
+                            if (ms == "running" && mode == MODE_ELIMINATION) st = g.roundStatus == 1 ? "finished" : g.roundStatus == 2 ? "OUT" : "racing";
+                            else if (g.cpTotal > 0) st += " (cp " + (g.cp + 1) + "/" + g.cpTotal + ")";
                         } else st = "in map";
                     } else if (curPhase == "loading") st = "loading...";
                     else st = "in lobby";
@@ -1121,6 +2733,18 @@ void Refresh(double now) {
     } else if (!inLobby && rosterText.visible) {
         rosterText.visible = false;
     }
+
+    string rule = "";
+    if (inLobby) {
+        if (mode == MODE_COMPETITIVE) {
+            int mins = ActiveLimit() / 60;
+            rule = "Competitive - time limit: " + mins + " min";
+        } else if (mode == MODE_ELIMINATION) {
+            rule = "Elimination - rounds: " + ActiveRounds() + (round > 0 ? "   (round " + round + "/" + ActiveRounds() + ")" : "");
+        } else rule = "Casual - everyone can reset, finish and roam freely";
+    }
+    if (ruleText.text != rule) ruleText.text = rule;
+    ruleText.visible = rule != "";
 
     bool trying = state == "creating" || state == "joining";
     bool showJoin = !inLobby && !trying;
@@ -1138,25 +2762,86 @@ void Refresh(double now) {
     if (copyButton.visible != inLobby) copyButton.visible = inLobby;
     if (leaveButton.visible != inLobby) leaveButton.visible = inLobby;
     bool showHost = inLobby && Hosting();
-    if (nextOfficialButton.visible != showHost) nextOfficialButton.visible = showHost;
-    if (workshopInput.visible != showHost) workshopInput.visible = showHost;
-    if (workshopSelectButton.visible != showHost) workshopSelectButton.visible = showHost;
-    if (workshopListButton.visible != showHost) workshopListButton.visible = showHost;
+    bool idleOk = hostMatch == "idle" || hostMatch == "results";
+    bool showMode = inLobby && idleOk;
+    if (modeCasualButton.visible != showMode) modeCasualButton.visible = showMode;
+    if (modeCompButton.visible != showMode) modeCompButton.visible = showMode;
+    if (modeElimButton.visible != showMode) modeElimButton.visible = showMode;
+    bool showCompCtl = showHost && mode == MODE_COMPETITIVE && idleOk;
+    bool showElimCtl = showHost && mode == MODE_ELIMINATION && idleOk;
+    for (uint i = 0; i < limitPresets.length(); i++) {
+        if (limitPresets[i].visible != showCompCtl) limitPresets[i].visible = showCompCtl;
+    }
+    if (limitInput.visible != showCompCtl) limitInput.visible = showCompCtl;
+    if (limitApply.visible != showCompCtl) limitApply.visible = showCompCtl;
+    for (uint i = 0; i < roundsPresets.length(); i++) {
+        if (roundsPresets[i].visible != showElimCtl) roundsPresets[i].visible = showElimCtl;
+    }
+    bool showHostTrack = showHost && !Voting() && curPhase != "loading" && hostMatch == "idle";
+    if (nextOfficialButton.visible != showHostTrack) nextOfficialButton.visible = showHostTrack;
+    if (workshopInput.visible != showHostTrack) workshopInput.visible = showHostTrack;
+    if (workshopSelectButton.visible != showHostTrack) workshopSelectButton.visible = showHostTrack;
+    if (workshopListButton.visible != showHostTrack) workshopListButton.visible = showHostTrack;
+    if (addPlaylistButton.visible != showHostTrack) addPlaylistButton.visible = showHostTrack;
+    bool hasPlaylist = playlistId.length() > 0;
+    if (clearPlaylistButton.visible != (showHostTrack && hasPlaylist)) clearPlaylistButton.visible = showHostTrack && hasPlaylist;
+    bool showVoteBtn = showHostTrack && playlistId.length() >= 2 && curPhase != "loading";
+    if (voteButton.visible != showVoteBtn) voteButton.visible = showVoteBtn;
+    string plText = "";
+    if (hasPlaylist) plText = "Playlist: " + int(playlistId.length()) + " map(s)";
+    if (playlistText.text != plText) playlistText.text = plText;
+    playlistText.visible = hasPlaylist && inLobby;
+
     if (!showHost && workshopWindow.visible) workshopWindow.visible = false;
-    bool showStart = showHost && curPhase != "loading";
+    if (workshopWindow.visible && window.visible) window.visible = false;
+    bool showStart = showHost && curPhase != "loading" && !Voting() && hostMatch == "idle";
     if (startButton.visible != showStart) startButton.visible = showStart;
     bool showContinue = showHost && curPhase == "loading" && localPhase == PHASE_PLAYING;
     if (continueButton.visible != showContinue) continueButton.visible = showContinue;
-    bool showBack = showHost && curPhase != "lobby";
+    bool showBack = showHost && curPhase != "lobby" && (mode == MODE_CASUAL || hostMatch == "idle" || hostMatch == "pending" || curPhase == "loading");
     if (backButton.visible != showBack) backButton.visible = showBack;
+    bool showEndRound = showHost && mode != MODE_CASUAL && hostMatch == "running";
+    if (endRoundButton.visible != showEndRound) endRoundButton.visible = showEndRound;
+    if (showEndRound) {
+        string endLabel = mode == MODE_ELIMINATION ? "End Round" : "End Match";
+        if (endRoundLabel != endLabel) { endRoundLabel = endLabel; endRoundButton.label = endLabel; }
+    }
+
+    bool voteVis = inLobby && VoteNonce() != "";
+    if (voteWindow.visible != voteVis) voteWindow.visible = voteVis;
+    if (voteVis) RefreshVote(now);
+    bool resultsVis = inLobby && ms == "results" && !voteVis;
+    if (resultsWindow.visible != resultsVis) resultsWindow.visible = resultsVis;
+    if (resultsVis) RefreshResults(now);
+    if ((voteVis || resultsVis || (inLobby && ms == "replay")) && window.visible) window.visible = false;
+    bool hudVis = inLobby && Race::OnTrack() &&
+        ((mode != MODE_CASUAL && (ms == "pending" || ms == "running")) ||
+         (mode == MODE_COMPETITIVE && ms == "replay" && !voteVis && !resultsVis));
+    if (hudWindow.visible != hudVis) hudWindow.visible = hudVis;
+    if (hudVis) RefreshHud(now);
+    if (workshopWindow.visible) {
+        RefreshWorkshopHeader();
+        RefreshWorkshopPreview(now);
+    }
 }
+
 
 void Main() {
     foundButtons.resize(MAX_FOUND);
+    limitPresets.resize(4);
+    roundsPresets.resize(3);
+    voteButtons.resize(3);
+    voteImages.resize(3);
+    voteCountTexts.resize(3);
     labelWindows.resize(MAX_LABELS);
     labelTexts.resize(MAX_LABELS);
     labelColors.resize(MAX_LABELS);
+    hostVoteCounts.resize(3);
     for (uint i = 0; i < labelColors.length(); i++) labelColors[i] = -1;
+    hostCandKind.resize(0);
+    hostCandId.resize(0);
+    hostCandName.resize(0);
+    for (uint i = 0; i < 3; i++) { hostVoteCounts[i] = 0; voteImagePaths.insertLast(""); }
 
     @window = UI::CreateWindow();
     StylePanel(window, 0.5f, 0.08f);
@@ -1168,14 +2853,51 @@ void Main() {
     closeButton.SetCornerRadius(5);
     closeButton.SetTooltip("Close Ballest Live");
     window.NewRow();
+    @modeCasualButton = window.AddButton("Casual");
+    @modeCompButton = window.AddButton("Competitive");
+    @modeElimButton = window.AddButton("Elimination");
+    modeCasualButton.SetSize(86, 26);
+    modeCompButton.SetSize(112, 26);
+    modeElimButton.SetSize(104, 26);
+    window.NewRow();
+    @trackImage = window.AddImage("", 128.0f, 72.0f);
+    trackImage.visible = false;
+    @trackText = window.AddText("No lobby", 16);
+    trackText.SetWidth(330);
+    trackText.SetWrap(true);
+    window.NewRow();
+    @ruleText = window.AddText("", 15);
+    ruleText.SetWidth(480);
+    ruleText.SetWrap(true);
+    ruleText.visible = false;
+    window.NewRow();
+    for (uint i = 0; i < limitPresets.length(); i++) {
+        @limitPresets[i] = window.AddButton(i == 0 ? "3m" : i == 1 ? "5m" : i == 2 ? "10m" : "15m");
+        limitPresets[i].SetSize(42, 24);
+        limitPresets[i].visible = false;
+    }
+    @limitInput = window.AddTextInput(64, "min");
+    limitInput.clearOnSubmit = false;
+    limitInput.visible = false;
+    @limitApply = window.AddButton("Set");
+    limitApply.SetSize(40, 24);
+    limitApply.visible = false;
+    for (uint i = 0; i < roundsPresets.length(); i++) {
+        @roundsPresets[i] = window.AddButton(i == 0 ? "3" : i == 1 ? "5" : "7");
+        roundsPresets[i].SetSize(36, 26);
+        roundsPresets[i].visible = false;
+    }
+    window.NewRow();
     @rosterText = window.AddText("", 14);
     rosterText.SetWidth(480);
     rosterText.SetWrap(true);
     rosterText.visible = false;
     window.NewRow();
-    @trackText = window.AddText("No lobby", 16);
-    trackText.SetWidth(480);
-    trackText.SetWrap(true);
+    @addPlaylistButton = window.AddButton("Add to Playlist");
+    @playlistText = window.AddText("", 13);
+    playlistText.visible = false;
+    @voteButton = window.AddButton("Vote Next Map");
+    @clearPlaylistButton = window.AddButton("Clear");
     window.NewRow();
     @createButton = window.AddButton("Host Lobby");
     @inviteButton = window.AddButton("Invite Friend");
@@ -1204,6 +2926,7 @@ void Main() {
     Highlight(startButton);
     @continueButton = window.AddButton("Continue Without Waiting");
     @backButton = window.AddButton("Return to Lobby");
+    @endRoundButton = window.AddButton("End Round");
     window.NewRow();
     @detailText = window.AddText("", 13);
     detailText.SetWidth(480);
@@ -1211,24 +2934,97 @@ void Main() {
     window.NewRow();
 
     @workshopWindow = UI::CreateWindow();
-    workshopWindow.SetScreenSize(0.42f, 0.74f);
+    workshopWindow.SetScreenSize(0.46f, 0.74f);
     workshopWindow.SetFont(GAME_FONT, "Regular");
     workshopWindow.SetBackground(0.019f, 0.023f, 0.029f, 0.97f);
     workshopWindow.SetBlocksClicks(true);
     workshopWindow.zOrder = 140;
     workshopWindow.visible = false;
     workshopWindow.StartHeader();
-    UI::Text@ workshopTitle = workshopWindow.AddText("Installed Workshop Maps", 22);
+    UI::Text@ workshopTitle = workshopWindow.AddText("Workshop Maps", 22);
     workshopTitle.SetColor(0.76f, 1.0f, 0.12f, 1.0f);
-    workshopWindow.AddSpace(20);
+    workshopWindow.AddSpace(16);
+    @workshopSearchInput = workshopWindow.AddTextInput(190, "search");
+    workshopSearchInput.clearOnSubmit = false;
     @workshopPrevButton = workshopWindow.AddButton("Prev");
     @workshopPageText = workshopWindow.AddText("", 13);
     @workshopNextButton = workshopWindow.AddButton("Next");
     workshopWindow.AddSpace(0);
     @workshopRefreshButton = workshopWindow.AddButton("Refresh");
     @workshopCloseButton = workshopWindow.AddButton("X");
+    workshopWindow.NewRow();
+    @workshopPreviewImage = workshopWindow.AddImage("", 128.0f, 72.0f);
+    workshopPreviewImage.visible = false;
+    @workshopPreviewText = workshopWindow.AddText("Hover a map to preview it", 15);
+    workshopPreviewText.SetWidth(560);
+    workshopPreviewText.SetWrap(true);
+    workshopWindow.NewRow();
     workshopView = workshopWindow.StartView();
     workshopWindow.SetScrolling(workshopView, true);
+
+    @voteWindow = UI::CreateWindow();
+    StylePanel(voteWindow, 0.5f, 0.5f);
+    voteWindow.SetBlocksClicks(true);
+    voteWindow.zOrder = 150;
+    voteWindow.visible = false;
+    @voteTitleText = voteWindow.AddText("Vote Next Map", 21);
+    voteTitleText.SetColor(0.76f, 1.0f, 0.12f, 1.0f);
+    voteWindow.NewRow();
+    for (uint i = 0; i < 3; i++) {
+        @voteImages[i] = voteWindow.AddImage("", 96.0f, 54.0f);
+        voteImages[i].visible = false;
+        @voteButtons[i] = voteWindow.AddButton("Candidate");
+        voteButtons[i].visible = false;
+        @voteCountTexts[i] = voteWindow.AddText("0 vote(s)", 14);
+        voteCountTexts[i].visible = false;
+        voteWindow.NewRow();
+    }
+    @voteStatusText = voteWindow.AddText("", 13);
+    voteStatusText.SetWidth(480);
+    voteStatusText.SetWrap(true);
+    voteWindow.NewRow();
+    @voteEndButton = voteWindow.AddButton("End Vote");
+    voteEndButton.visible = false;
+    voteWindow.NewRow();
+
+    @resultsWindow = UI::CreateWindow();
+    StylePanel(resultsWindow, 0.5f, 0.5f);
+    resultsWindow.SetBlocksClicks(true);
+    resultsWindow.zOrder = 150;
+    resultsWindow.visible = false;
+    @resultsTitleText = resultsWindow.AddText("Results", 21);
+    resultsTitleText.SetColor(0.76f, 1.0f, 0.12f, 1.0f);
+    resultsWindow.NewRow();
+    @resultsBodyText = resultsWindow.AddText("", 15);
+    resultsBodyText.SetWidth(460);
+    resultsBodyText.SetWrap(true);
+    resultsWindow.NewRow();
+    @resultsStatusText = resultsWindow.AddText("", 13);
+    resultsStatusText.SetWidth(460);
+    resultsStatusText.SetWrap(true);
+    resultsWindow.NewRow();
+    @resultsReplayButton = resultsWindow.AddButton("Watch Best Runs");
+    @resultsVoteButton = resultsWindow.AddButton("Vote Next Map");
+    @resultsNextButton = resultsWindow.AddButton("Next Round");
+    @resultsBackButton = resultsWindow.AddButton("Back to Lobby");
+    resultsWindow.NewRow();
+
+    @hudWindow = UI::CreateWindow();
+    StylePanel(hudWindow, 0.02f, 0.03f);
+    hudWindow.SetAnchor(0.02f, 0.03f);
+    hudWindow.SetPivot(0.0f, 0.0f);
+    hudWindow.SetBackground(0.019f, 0.023f, 0.029f, 0.74f);
+    hudWindow.SetPadding(10, 5);
+    hudWindow.SetBlocksClicks(false);
+    hudWindow.zOrder = 120;
+    hudWindow.visible = false;
+    @hudTitleText = hudWindow.AddText("", 16);
+    hudTitleText.SetColor(0.76f, 1.0f, 0.12f, 1.0f);
+    hudWindow.NewRow();
+    @hudBodyText = hudWindow.AddText("", 13);
+    hudBodyText.SetWidth(360);
+    hudBodyText.SetWrap(true);
+    hudWindow.NewRow();
 
     @menuButton = UI::AddMenuButton("ballest live");
     @footerButton = UI::AddFooterButton("ballest live");
@@ -1261,11 +3057,21 @@ void Update(float dt) {
     if (!Hosting()) UpdateFollow();
     UpdateLoading(now);
     CheckHostReady(now);
-    if (Hosting() && hostPhase == "playing" && localPhase == PHASE_PLAYING && !Race::OnTrack() && UI::MainMenuShown()) {
+    // Remember when a guest's race became active before the shared clock started (to spot false starts).
+    if (ActiveMode() == MODE_COMPETITIVE && MatchState() == "pending" && Race::OnTrack() && Race::IsActive() && pendingRaceActiveAt < 0)
+        pendingRaceActiveAt = now;
+    SyncMatchState(now);
+    UpdateLocalMatch(now);
+    UpdateHostMatch(now);
+    UpdateVote(now);
+    PumpBlob(now);
+    UpdateReplay(now);
+    if (Hosting() && hostPhase == "playing" && localPhase == PHASE_PLAYING && !Race::OnTrack() && UI::MainMenuShown() && hostMatch == "idle") {
         if (menuExitSince < 0) menuExitSince = now;
         else if (now - menuExitSince > 1.0) {
             menuExitSince = -1;
             localPhase = PHASE_LOBBY;
+            hostPhase = "lobby";
             PublishPhase("lobby", "");
             Together::SetLobbyData("fg_nonce", "");
             hostNonce = "";
@@ -1274,13 +3080,19 @@ void Update(float dt) {
     SendTelemetry(now);
     UpdateGhostVisuals(now);
     Refresh(now);
-    UI::SetCursorVisible(window.visible || workshopWindow.visible);
+    bool modal = (workshopWindow !is null && workshopWindow.visible) || (voteWindow !is null && voteWindow.visible) || (resultsWindow !is null && resultsWindow.visible);
+    UI::SetCursorVisible(window.visible || modal);
 }
 
 void OnDisabled() {
     ClearGhosts();
+    StopReplay();
     Draw::Clear();
+    if (window !is null) window.visible = false;
     if (workshopWindow !is null) workshopWindow.visible = false;
+    if (voteWindow !is null) voteWindow.visible = false;
+    if (resultsWindow !is null) resultsWindow.visible = false;
+    if (hudWindow !is null) hudWindow.visible = false;
     if (Together::LobbyState() == "in lobby" || Together::LobbyState() == "creating" || Together::LobbyState() == "joining") {
         Together::LeaveLobby();
     }

@@ -1,8 +1,8 @@
 [meta]
 name = "Ballest Live"
-version = "0.2.0"
+version = "0.3.0"
 author = "Baxuvis"
-description = "Steam lobby with live balls on the same track: join by code or as a Steam friend; host picks a track and pulls everyone in."
+description = "Steam lobby with live balls on the same track: join by code or as a Steam friend; host picks a track and pulls everyone in. Casual, Competitive (timed best run + replay preview) and Elimination modes, playlists and map voting."
 min_host = "0.40.2"
 
 [script]
