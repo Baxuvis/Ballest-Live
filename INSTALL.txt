@@ -1,0 +1,16 @@
+﻿Ballest Live 0.5.0 - install (Windows, Steam version of Ballest of Them All)
+
+1. Close the game.
+2. Copy version.dll from this zip into:
+     Ballest of Them All\Ballest\Binaries\Win64\
+   (replace the existing version.dll - this is the 0.42.0-live plugin host: the
+   official plugin manager 0.40.6 plus the live-ball and synchronized-start API
+   functions. Keep a copy of the old version.dll if you want the official host back.)
+3. Copy the plugins\ballest-live folder into:
+     Ballest of Them All\Ballest\Binaries\Win64\plugins\
+4. Start the game. In the plugin log you should see:
+     Ballest Live 0.5.0 ready (host 0.42.0-live)
+5. Press F7 in the game (or click "ballest live" in the main menu) to open it.
+
+Everyone you play with needs the same version.dll and ballest-live folder.
+See plugins\ballest-live\README.md for how to host, join lobbies and Ready Up.
