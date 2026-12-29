@@ -1,0 +1,10 @@
+﻿[meta]
+name = "Ballest Live"
+version = "0.5.5"
+author = "Baxuvis"
+description = "Steam lobby with live balls on the same track: join by code or as a Steam friend; host picks a track and pulls everyone in. Casual, Competitive (timed best run + replay preview) and Elimination modes, ready check and synchronized start, playlists, map voting and forced free-camera spectating for eliminated players. Friend balls are the game's real skinned player balls (needs the 0.42.5-live host)."
+min_host = "0.42.5-live"
+
+[script]
+timeout = 120
+files = ["main.as"]
