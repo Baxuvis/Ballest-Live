@@ -1,4 +1,8 @@
-const string VERSION = "0.3.0";
+﻿const string VERSION = "0.5.6";
+const double LOOK_RESEND_SECONDS = 5.0;
+const double SYNC_LEAD = 3.0;              // seconds from the host's go signal to the auto Play on every client
+const double ELIM_START_DELAY = 1.25;      // game countdown length after Play; starts an elimination round when the host spectates
+const double READY_FALLBACK_DELAY = 0.6;   // start anyway this long after fg_go shows up if the G message was missed
 const string GAME_FONT = "/Game/UI/Fonts/CocogoosePro.CocogoosePro";
 const string LOBBY_MARK = "FG1";
 const string CODE_PREFIX = "FGL1:";
@@ -48,10 +52,13 @@ UI::Button@ nextOfficialButton;
 UI::TextInput@ workshopInput;
 UI::Button@ workshopSelectButton;
 UI::Button@ workshopListButton;
+UI::Button@ randomTrackButton;
+UI::Button@ randomNewButton;
 UI::Button@ startButton;
 UI::Button@ continueButton;
 UI::Button@ backButton;
 UI::Button@ endRoundButton;
+UI::Button@ trailToggleButton;
 
 UI::Window@ workshopWindow;
 UI::Text@ workshopPageText;
@@ -119,6 +126,11 @@ UI::Button@ resultsBackButton;
 UI::Window@ hudWindow;
 UI::Text@ hudTitleText;
 UI::Text@ hudBodyText;
+UI::Window@ readyWindow;
+UI::Text@ readyTitleText;
+UI::Text@ readyStatusText;
+UI::Button@ readyButton;
+UI::Button@ forceStartButton;
 array<UI::Button@> foundButtons;
 array<UI::Window@> labelWindows;
 array<UI::Text@> labelTexts;
@@ -143,9 +155,15 @@ class FriendGhost {
     int cp = -1;
     int cpTotal = 0;
     double bestTime = 0;
+    double elapsed = 0;
     int roundStatus = 0;
+    double nameWidth = -1;
     bool elimOut = false;
     int ballId = 0;
+    string look = "";                       // the friend's ball look token (Ghosts::MyLook JSON, from their L message)
+    string ballLook = "";                   // the look the current ballId was built from ("" = not built yet)
+    bool ballIsLive = false;                // ballId is a real player ball (Ghosts::LiveBall), not a plain sphere
+    bool labelHidden = false;               // the real ball's own name tag is hidden (we draw our own coloured one)
     int trailId = 0;
     double lastTrail = -100;
     array<double> trail;
@@ -267,12 +285,70 @@ string lastHudText = "";
 int myVoteIndex = -1;
 string pendingVoteMsg = "";
 string endRoundLabel = "End Round";
-bool compFalseStart = false;
-int compCarryRun = -1;
-bool compGrace = false;
-int compGraceRun = -1;
-double pendingRaceActiveAt = -1;
+bool showTrails = true;                     // local view setting (F7 window button), saved in Storage
+string trailToggleLabel = "Trails: On";
 double compStartAt = -100;
+
+// Synchronized start (Competitive / Elimination): ready check, 3 s countdown, then the game's own Play on every client.
+array<string> hostReadyIds;
+string publishedReady = "";
+int publishedNeed = -1;
+bool hostSyncActive = false;
+double hostGoAt = -1;
+int hostGSends = 0;
+double hostGNextAt = -1;
+bool localReady = false;
+string pendingReadyMsg = "";
+bool syncArmed = false;
+bool syncReqOk = false;
+double syncGoAt = -1;
+double syncGiveUpAt = -1;
+double syncSawGoAt = -1;
+string syncHandledGo = "";
+string syncNonce = "";
+bool holdStartActive = false;
+bool holdReleasedForRound = false;
+bool elimSpectateOn = false;                 // OUT spectator: ball hidden and forced into the game's free camera
+
+int randomPoolState = 0;            // 0 = not fetched, 1 = fetching subscribed workshop maps, 2 = pool ready
+int randomQuery = -1;
+array<string> randomWsIds;
+array<string> randomWsTitles;
+
+// Random New Map: newest workshop pool minus every lobby member's finished maps.
+int randomNewState = 0;            // 0 idle, 1 fetching pool page + own subs, 2 waiting replies
+int randomNewQuery = -1;
+int randomNewPage = 1;
+string randomNewBaseNonce = "";
+string randomNewNonce = "";
+string randomNewSendMsg = "";
+int randomNewGSends = 0;
+double randomNewNextAt = -1;
+double randomNewStartedAt = -1;
+array<string> randomNewPoolIds;
+array<string> randomNewPoolTitles;
+array<string> randomNewBlocked;
+array<string> randomNewReplied;
+array<string> randomNewWaitIds;
+array<string> myFinishedIds;
+string newMapQueryNonce = "";
+array<string> newMapQueryIds;
+string lastNewMapReplyNonce = "";
+string pendingNewReply = "";
+double nextNewReplyAt = 0;
+
+bool camManual = false;
+string camTargetId = "";
+string camTargetName = "";
+double camYaw = 0;
+bool camHasPos = false;
+double camX = 0, camY = 0, camZ = 0, camLookX = 0, camLookY = 0, camLookZ = 0;
+
+string myLook = "";
+string myLookMsg = "";
+bool lookNeedSend = false;
+double lastLookBroadcast = -100;
+double lastLookTry = -100;
 
 
 double Max(double a, double b) { return a > b ? a : b; }
@@ -450,7 +526,11 @@ void ResetGhostVisual(FriendGhost@ g) {
     g.errNonce = "";
     g.errText = "";
     g.bestTime = 0;
+    g.elapsed = 0;
     g.roundStatus = 0;
+    g.ballLook = "";
+    g.ballIsLive = false;
+    g.labelHidden = false;
 }
 
 void ClearGhosts() {
@@ -481,6 +561,29 @@ void HideGhostShapes(FriendGhost@ g) {
     g.showing = false;
 }
 
+void ClearGhostTrails() {
+    for (uint i = 0; i < ghosts.length(); i++) {
+        FriendGhost@ g = ghosts[i];
+        if (g.trailId != 0) { Draw::Remove(g.trailId); g.trailId = 0; }
+        g.trail.resize(0);
+        g.lastTrail = -100;
+    }
+}
+
+// Trails are a local view setting (each player's own F7 window), remembered across launches.
+void SetShowTrails(bool on) {
+    showTrails = on;
+    Storage::Set("trailsOn", on ? "true" : "false");
+    if (!on) ClearGhostTrails();
+    trailToggleLabel = on ? "Trails: On" : "Trails: Off";
+    if (trailToggleButton !is null) {
+        trailToggleButton.label = trailToggleLabel;
+        if (on) Highlight(trailToggleButton);
+        else Secondary(trailToggleButton);
+    }
+    Log::Info("BALLASTLIVE trails " + (on ? "on" : "off"));
+}
+
 void GhostPos(FriendGhost@ g, double now, double &out x, double &out y, double &out z) {
     double dur = g.segDur > 0.01 ? g.segDur : 0.01;
     double f = (now - g.segStart) / dur;
@@ -509,6 +612,32 @@ void SendErr(const string &in nonce, const string &in reason) {
     string safe = Shorten(Trim(reason), 60);
     if (safe == "") safe = "error";
     SendRaw(LOBBY_MARK + "|E|" + nonce + "|" + safe);
+}
+
+// Our own ball look (what the game shows others: profile skin, accessory, basic-ball prefs), packed for the lobby.
+void RefreshMyLook() {
+    myLook = Ghosts::MyLook();
+    myLookMsg = "";
+    if (myLook != "") {
+        string packed = Data::Pack(myLook);
+        if (packed != "" && LOBBY_MARK.length() + 4 + packed.length() <= 760) myLookMsg = LOBBY_MARK + "|L|" + packed;
+    }
+    lookNeedSend = myLookMsg != "";
+    Log::Info("BALLASTLIVE my look: " + int(myLook.length()) + " bytes, message " + int(myLookMsg.length()) + " bytes");
+}
+
+void PumpLook(double now) {
+    if (!InLobby()) return;
+    if (myLookMsg == "" && now - lastLookTry > 2.0) {
+        lastLookTry = now;
+        RefreshMyLook();
+    }
+    if (myLookMsg == "") return;
+    if (!lookNeedSend && now - lastLookBroadcast <= LOOK_RESEND_SECONDS) return;
+    if (SendRaw(myLookMsg)) {
+        lastLookBroadcast = now;
+        lookNeedSend = false;
+    }
 }
 
 string ActiveMode() {
@@ -752,8 +881,10 @@ void SyncMembers(double now) {
         memberIds.insertLast(id);
         memberNames.insertLast(name);
         if (id == me) continue;
+        bool isNewFriend = FindGhost(id) is null;
         FriendGhost@ g = EnsureGhost(id);
-        if (g.name != name) g.name = name;
+        if (isNewFriend) lookNeedSend = true;        // someone new: send our look so they see our real ball
+        if (g.name != name) { g.name = name; g.nameWidth = -1; }
         int newColor = MemberColorIndex(id);
         if (g.color != newColor) {
             g.color = newColor;
@@ -863,11 +994,11 @@ void BuildWorkshopList() {
     int count = usingSteamList ? int(steamIds.length()) : int(viewIds.length());
     if (count == 0 && total == 0) {
         if (usingSteamList)
-            workshopWindow.AddText("No Steam workshop lists were found.\nRun refresh_workshop_list.cmd in the plugin folder, or subscribe to maps on Steam, then press Refresh.", 15);
+            workshopWindow.AddText("No Steam workshop lists were found.\nSubscribe to workshop maps on Steam, then press Refresh.", 15);
         else if (q != "")
             workshopWindow.AddText("No installed workshop maps match your search.", 15);
         else
-            workshopWindow.AddText("No workshop_installed.txt list found.\nRun refresh_workshop_list.cmd in the plugin folder and press Refresh.", 15);
+            workshopWindow.AddText("No workshop maps found.\nSubscribe to workshop maps on Steam, then press Refresh.", 15);
         workshopWindow.NewRow();
         workshopPageText.text = "0 maps";
         workshopPrevButton.visible = false;
@@ -923,7 +1054,21 @@ void OpenWorkshopPicker() {
     BuildWorkshopList();
 }
 
+void CancelRandomNewSearch() {
+    if (randomNewQuery >= 0) { Workshop::Forget(randomNewQuery); randomNewQuery = -1; }
+    randomNewState = 0;
+    randomNewPoolIds.resize(0);
+    randomNewPoolTitles.resize(0);
+    randomNewBlocked.resize(0);
+    randomNewReplied.resize(0);
+    randomNewWaitIds.resize(0);
+    randomNewSendMsg = "";
+    newMapQueryNonce = "";
+    newMapQueryIds.resize(0);
+}
+
 void SelectOfficialNext() {
+    CancelRandomNewSearch();
     if (!Hosting()) return;
     EnsureOfficial();
     if (officialIds.length() == 0) { Notice("No official tracks available yet."); return; }
@@ -959,6 +1104,7 @@ void SelectWorkshop() {
 
 void SelectWorkshopById(const string &in id, const string &in title) {
     if (!Hosting()) return;
+    CancelRandomNewSearch();
     selKind = "workshop";
     selId = id;
     selName = title == "" ? ("Workshop " + id) : title;
@@ -983,6 +1129,259 @@ void PlaylistClear() {
     playlistId.resize(0);
     playlistName.resize(0);
     Notice("Playlist cleared.");
+}
+
+void PickRandomTrack() {
+    if (!Hosting()) return;
+    EnsureOfficial();
+    int offN = int(officialIds.length());
+    int wsN = int(randomWsIds.length());
+    int total = offN + wsN;
+    if (total <= 0) { Notice("No tracks available for Random Track."); return; }
+    string seed = Together::OwnId() + "|" + formatFloat(Host::Time() * 1000.0, "", 0, 1) + "|" + total;
+    string d = Data::Digest(seed).substr(0, 8);
+    int r = 0;
+    for (uint i = 0; i < d.length(); i++) {
+        uint c = d[i];
+        int v = c >= 97 ? int(c) - 87 : int(c) - 48;
+        if (v < 0 || v > 15) v = 0;
+        r = (r * 31 + v) % 1000003;
+    }
+    int idx = r % total;
+    if (idx < offN) {
+        selKind = "official";
+        selId = officialIds[idx];
+        selName = OfficialLabel(selId);
+    } else {
+        int wi = idx - offN;
+        selKind = "workshop";
+        selId = randomWsIds[wi];
+        selName = randomWsTitles[wi];
+    }
+    PublishTrack();
+    Notice("Random track: " + selName);
+    Log::Info("BALLASTLIVE random track " + selKind + ":" + selId + " (" + selName + ") pool=" + total + " official=" + offN + " workshop=" + wsN);
+}
+
+void RequestRandomTrack() {
+    if (!Hosting()) return;
+    if (hostPhase == "loading" || Voting()) return;
+    CancelRandomNewSearch();
+    if (randomPoolState == 1) { Notice("Still loading workshop maps for Random Track..."); return; }
+    if (randomPoolState == 2) { PickRandomTrack(); return; }
+    randomPoolState = 1;
+    randomQuery = Workshop::FindList("subscribed", "", "title", 1);
+    if (randomQuery < 0) {
+        randomQuery = -1;
+        randomPoolState = 2;
+        PickRandomTrack();
+    } else {
+        Notice("Loading workshop maps for Random Track...");
+    }
+}
+
+bool HasId(const array<string> &in ids, const string &in id) {
+    for (uint i = 0; i < ids.length(); i++) if (ids[i] == id) return true;
+    return false;
+}
+
+string JoinIds(const array<string> &in ids) {
+    string s = "";
+    for (uint i = 0; i < ids.length(); i++) s += (i > 0 ? "," : "") + ids[i];
+    return s;
+}
+
+void QueueNewMapReply() {
+    if (Hosting() || newMapQueryNonce == "") return;
+    array<string>@ fin = Workshop::Finished();
+    string hit = "";
+    for (uint i = 0; i < newMapQueryIds.length(); i++) {
+        string id = newMapQueryIds[i];
+        if (HasId(fin, id)) hit += (hit == "" ? "" : ",") + id;
+    }
+    if (hit == "") hit = "-";
+    lastNewMapReplyNonce = newMapQueryNonce;
+    pendingNewReply = LOBBY_MARK + "|NR|" + newMapQueryNonce + "|" + hit;
+    nextNewReplyAt = Host::Time();
+    Log::Info("BALLASTLIVE new-map reply " + newMapQueryNonce + " finished=" + int(fin.length()) + " hits=" + hit);
+    newMapQueryNonce = "";
+    newMapQueryIds.resize(0);
+}
+
+void HandleNewMapQuery(array<string>@ p, double now) {
+    if (Hosting() || p.length() < 4) return;
+    string nonce = p[2];
+    if (nonce == "" || nonce == newMapQueryNonce || nonce == lastNewMapReplyNonce) return;
+    newMapQueryNonce = nonce;
+    newMapQueryIds.resize(0);
+    array<string>@ parts = p[3].split(",");
+    for (uint i = 0; i < parts.length(); i++) {
+        if (parts[i] != "") newMapQueryIds.insertLast(parts[i]);
+    }
+    QueueNewMapReply();
+}
+
+void HandleNewMapReply(const string &in from, array<string>@ p) {
+    if (!Hosting() || randomNewState != 2 || p.length() < 4 || p[2] != randomNewNonce) return;
+    if (HasId(randomNewReplied, from)) return;
+    randomNewReplied.insertLast(from);
+    if (p[3] != "" && p[3] != "-") {
+        array<string>@ parts = p[3].split(",");
+        for (uint i = 0; i < parts.length(); i++) {
+            if (parts[i] != "" && !HasId(randomNewBlocked, parts[i])) randomNewBlocked.insertLast(parts[i]);
+        }
+    }
+    Log::Info("BALLASTLIVE new-map reply from " + from + " replied=" + int(randomNewReplied.length()) + "/" + int(randomNewWaitIds.length()) + " blocked=" + int(randomNewBlocked.length()));
+}
+
+void BeginRandomNewPage() {
+    if (randomNewQuery >= 0) { Workshop::Forget(randomNewQuery); randomNewQuery = -1; }
+    randomNewNonce = randomNewBaseNonce + "-" + randomNewPage;
+    randomNewPoolIds.resize(0);
+    randomNewPoolTitles.resize(0);
+    randomNewBlocked.resize(0);
+    randomNewReplied.resize(0);
+    randomNewWaitIds.resize(0);
+    randomNewSendMsg = "";
+    randomNewGSends = 0;
+    randomNewNextAt = 0;
+    int q = Workshop::Find("", "new", randomNewPage);
+    if (q < 0) {
+        randomNewState = 0;
+        Notice("Could not search workshop maps.");
+        return;
+    }
+    randomNewQuery = q;
+    randomNewState = 1;
+    randomNewStartedAt = Host::Time();
+    Log::Info("BALLASTLIVE random new search page=" + randomNewPage + " nonce=" + randomNewNonce);
+}
+
+void RequestRandomNewTrack() {
+    if (!Hosting()) return;
+    if (hostPhase == "loading" || Voting()) return;
+    if (randomNewState != 0) { Notice("Still looking for a new map..."); return; }
+    randomNewBaseNonce = Data::Digest(Together::OwnId() + "|" + formatFloat(Host::Time() * 1000.0, "", 0, 1) + "|newmap").substr(0, 10);
+    randomNewPage = 1;
+    myFinishedIds.resize(0);
+    array<string>@ fin = Workshop::Finished();
+    for (uint i = 0; i < fin.length(); i++) myFinishedIds.insertLast(fin[i]);
+    Log::Info("BALLASTLIVE random new host finished=" + int(myFinishedIds.length()));
+    Notice("Finding a map nobody in the lobby has finished...");
+    BeginRandomNewPage();
+}
+
+void SelectRandomNewTrack() {
+    for (uint i = 0; i < randomNewPoolIds.length(); i++) {
+        string id = randomNewPoolIds[i];
+        if (HasId(myFinishedIds, id) && !HasId(randomNewBlocked, id)) randomNewBlocked.insertLast(id);
+    }
+    array<string> availIds;
+    array<string> availTitles;
+    for (uint i = 0; i < randomNewPoolIds.length(); i++) {
+        if (!HasId(randomNewBlocked, randomNewPoolIds[i])) {
+            availIds.insertLast(randomNewPoolIds[i]);
+            availTitles.insertLast(randomNewPoolTitles[i]);
+        }
+    }
+    Log::Info("BALLASTLIVE random new page=" + randomNewPage + " pool=" + int(randomNewPoolIds.length()) + " blocked=" + int(randomNewBlocked.length()) + " available=" + int(availIds.length()));
+    if (availIds.length() == 0) {
+        if (randomNewPage < 4) {
+            randomNewPage++;
+            BeginRandomNewPage();
+            return;
+        }
+        randomNewState = 0;
+        Notice("Every map in the newest pool has been finished by someone in the lobby.");
+        return;
+    }
+    string seed = Together::OwnId() + "|" + formatFloat(Host::Time() * 1000.0, "", 0, 1) + "|" + int(availIds.length());
+    string d = Data::Digest(seed).substr(0, 8);
+    int r = 0;
+    for (uint i = 0; i < d.length(); i++) {
+        uint c = d[i];
+        int v = c >= 97 ? int(c) - 87 : int(c) - 48;
+        if (v < 0 || v > 15) v = 0;
+        r = (r * 31 + v) % 1000003;
+    }
+    int idx = r % int(availIds.length());
+    selKind = "workshop";
+    selId = availIds[idx];
+    selName = availTitles[idx];
+    PublishTrack();
+    Notice("Random new map: " + selName + " (nobody in the lobby has finished it)");
+    Log::Info("BALLASTLIVE random new track " + selId + " (" + selName + ") pool=" + int(randomNewPoolIds.length()) + " available=" + int(availIds.length()));
+    randomNewState = 0;
+}
+
+void UpdateRandomNew(double now) {
+    if (pendingNewReply != "" && now >= nextNewReplyAt) {
+        if (SendRaw(pendingNewReply)) {
+            pendingNewReply = "";
+        } else {
+            nextNewReplyAt = now + 0.15;
+        }
+    }
+    if (!Hosting() || randomNewState == 0) return;
+    if (randomNewQuery >= 0) {
+        string st = Workshop::State(randomNewQuery);
+        if (st == "done") {
+            int q = randomNewQuery;
+            randomNewQuery = -1;
+            int cnt = Workshop::Count(q);
+            for (int i = 0; i < cnt; i++) {
+                string id = Workshop::Id(q, i);
+                string t = id != "" ? Workshop::Title(id) : "";
+                if (id == "" || t == "") continue;
+                randomNewPoolIds.insertLast(id);
+                randomNewPoolTitles.insertLast(t);
+            }
+            Workshop::Forget(q);
+            if (randomNewPoolIds.length() == 0) {
+                if (randomNewPage < 4) { randomNewPage++; BeginRandomNewPage(); return; }
+                randomNewState = 0;
+                Notice("No workshop maps found.");
+                return;
+            }
+            randomNewSendMsg = LOBBY_MARK + "|NQ|" + randomNewNonce + "|" + JoinIds(randomNewPoolIds);
+            randomNewGSends = 0;
+            randomNewNextAt = now;
+            randomNewStartedAt = now;
+            randomNewReplied.resize(0);
+            randomNewBlocked.resize(0);
+            randomNewWaitIds.resize(0);
+            for (uint i = 0; i < memberIds.length(); i++) {
+                if (memberIds[i] != Together::OwnId()) randomNewWaitIds.insertLast(memberIds[i]);
+            }
+            randomNewState = 2;
+            Log::Info("BALLASTLIVE random new pool page=" + randomNewPage + " maps=" + int(randomNewPoolIds.length()) + " waiting=" + int(randomNewWaitIds.length()));
+        } else if (st.findFirst("error") == 0) {
+            Workshop::Forget(randomNewQuery);
+            randomNewQuery = -1;
+            if (randomNewPage < 4) { randomNewPage++; BeginRandomNewPage(); return; }
+            randomNewState = 0;
+            Notice("Could not search workshop maps.");
+        }
+        return;
+    }
+    if (randomNewState == 2) {
+        double elapsed = now - randomNewStartedAt;
+        if (randomNewGSends < 3 && now >= randomNewNextAt && elapsed < 2.0) {
+            if (SendRaw(randomNewSendMsg)) {
+                randomNewGSends++;
+                randomNewNextAt = now + 0.7;
+            } else {
+                randomNewNextAt = now + 0.14;
+            }
+        }
+        bool allReplied = true;
+        for (uint i = 0; i < randomNewWaitIds.length(); i++) {
+            if (!HasId(randomNewReplied, randomNewWaitIds[i])) { allReplied = false; break; }
+        }
+        if (!allReplied && elapsed <= 10.0) return;
+        if (!allReplied) Log::Warn("BALLASTLIVE random new: timed out waiting for " + int(randomNewWaitIds.length() - randomNewReplied.length()) + " player(s)");
+        SelectRandomNewTrack();
+    }
 }
 
 bool BeginOpenTrack(const string &in kind, const string &in id) {
@@ -1148,7 +1547,325 @@ void UpdateReplay(double now) {
 }
 
 
+// --- Synchronized start (Competitive / Elimination) ------------------------------------------------
+// Eliminated players in Elimination are forced spectators for the rest of the match: no Ready, no Play.
+bool LocalElimSpectator() {
+    return ActiveMode() == MODE_ELIMINATION && localElimOut;
+}
+
+bool MemberEliminated(const string &in id) {
+    if (ActiveMode() != MODE_ELIMINATION) return false;
+    if (id == Together::OwnId()) return localElimOut;
+    FriendGhost@ g = FindGhost(id);
+    return g !is null && g.elimOut;
+}
+
+int NeededReadyCount() {
+    int n = 0;
+    for (uint i = 0; i < memberIds.length(); i++) if (!MemberEliminated(memberIds[i])) n++;
+    return n;
+}
+
+// OUT players are turned into pure spectators for the rest of an Elimination match: their own ball is hidden (it
+// never comes back onto the map each round) and the host keeps them in the game's own free camera (the T inspect
+// mode), so they watch the remaining racers by flying around. Turned off when the match ends or the lobby is left.
+void ApplyElimSpectator(bool on) {
+    if (elimSpectateOn == on) return;
+    elimSpectateOn = on;
+    if (on) {
+        ReleaseSpectatorCamera();
+        Race::HideBall(true);
+        Race::ForceFreeCam(true);
+        Log::Info("BALLASTLIVE eliminated spectator on (ball hidden, free camera)");
+    } else {
+        Race::ForceFreeCam(false);
+        Race::HideBall(false);
+        Log::Info("BALLASTLIVE eliminated spectator off");
+    }
+}
+
+void UpdateElimSpectator() {
+    // Kept on through a round's map loading too, so the new round's ball is hidden as soon as it appears.
+    bool want = InLobby() && ActiveMode() == MODE_ELIMINATION && localElimOut && MatchState() != "idle" &&
+                (localPhase == PHASE_PLAYING || localPhase == PHASE_LOADING);
+    ApplyElimSpectator(want);
+}
+
+void ResetSyncState() {
+    hostReadyIds.resize(0);
+    publishedReady = "";
+    publishedNeed = -1;
+    hostSyncActive = false;
+    hostGoAt = -1;
+    hostGSends = 0;
+    hostGNextAt = -1;
+    localReady = false;
+    pendingReadyMsg = "";
+    syncArmed = false;
+    syncReqOk = false;
+    syncGoAt = -1;
+    syncGiveUpAt = -1;
+    syncSawGoAt = -1;
+    syncHandledGo = "";
+    syncNonce = "";
+    holdReleasedForRound = false;
+    if (holdStartActive) { Race::HoldStart(false); holdStartActive = false; }
+    if (Hosting()) {
+        Together::SetLobbyData("fg_ready", "");
+        Together::SetLobbyData("fg_go", "");
+        Together::SetLobbyData("fg_need", "");
+    }
+}
+
+void PublishHostReady() {
+    if (!Hosting()) return;
+    string s = "";
+    for (uint i = 0; i < hostReadyIds.length(); i++) s += (i > 0 ? "," : "") + hostReadyIds[i];
+    if (s != publishedReady) {
+        publishedReady = s;
+        Together::SetLobbyData("fg_ready", s);
+    }
+    int need = NeededReadyCount();
+    if (need != publishedNeed) {
+        publishedNeed = need;
+        Together::SetLobbyData("fg_need", "" + need);
+    }
+}
+
+bool HostIsReady(const string &in id) {
+    for (uint i = 0; i < hostReadyIds.length(); i++) if (hostReadyIds[i] == id) return true;
+    return false;
+}
+
+bool HostAllReady() {
+    if (memberIds.length() == 0) return false;
+    for (uint i = 0; i < memberIds.length(); i++) {
+        if (MemberEliminated(memberIds[i])) continue;        // OUT players spectate; they don't ready up
+        if (!HostIsReady(memberIds[i])) return false;
+    }
+    return true;
+}
+
+void HostMarkReady(const string &in id) {
+    if (!Hosting() || hostSyncActive || hostMatch != "pending") return;
+    if (MemberEliminated(id)) return;
+    if (HostIsReady(id)) return;
+    hostReadyIds.insertLast(id);
+    PublishHostReady();
+    Log::Info("BALLASTLIVE ready " + id + " (" + int(hostReadyIds.length()) + "/" + NeededReadyCount() + ")");
+}
+
+void ArmSyncStart(double at) {
+    if (LocalElimSpectator()) {
+        // Forced spectator: never Play for them again this match.
+        syncArmed = false;
+        Log::Info("BALLASTLIVE sync start skipped (OUT - spectating)");
+        return;
+    }
+    syncArmed = true;
+    syncReqOk = false;
+    syncGoAt = at;
+    syncGiveUpAt = at + 20.0;
+    syncSawGoAt = -1;
+    Log::Info("BALLASTLIVE sync start armed in " + formatFloat(at - Host::Time(), "", 0, 2) + "s");
+}
+
+void HostBeginSyncStart() {
+    if (!Hosting() || hostMode == MODE_CASUAL || hostMatch != "pending" || hostSyncActive) return;
+    hostSyncActive = true;
+    hostGoAt = Host::Time() + SYNC_LEAD;
+    hostGSends = 0;
+    hostGNextAt = Host::Time();
+    Together::SetLobbyData("fg_go", hostNonce);
+    ArmSyncStart(hostGoAt);
+    Notice("Starting in 3...");
+    Log::Info("BALLASTLIVE host sync start nonce=" + hostNonce + " ready=" + int(hostReadyIds.length()) + "/" + NeededReadyCount());
+}
+
+void MarkLocalReady() {
+    if (!InLobby() || ActiveMode() == MODE_CASUAL || MatchState() != "pending" || localReady || syncArmed || LocalElimSpectator()) return;
+    localReady = true;
+    if (Hosting()) HostMarkReady(Together::OwnId());
+    else {
+        string nonce = Together::LobbyData("fg_nonce");
+        if (nonce != "") pendingReadyMsg = LOBBY_MARK + "|R|" + nonce;
+    }
+}
+
+int ReadyCount() {
+    if (Hosting()) return int(hostReadyIds.length());
+    string s = Together::LobbyData("fg_ready");
+    if (s == "") return 0;
+    int n = 1;
+    for (uint i = 0; i < s.length(); i++) if (s[i] == 44) n++;
+    return n;
+}
+
+int ReadyTotal() {
+    if (Hosting()) return NeededReadyCount();
+    string need = Together::LobbyData("fg_need");
+    if (need != "") return int(parseInt(need));
+    int n = int(memberIds.length());
+    if (n <= 0) n = lobbyMemberCount;
+    return n;
+}
+
+bool LocalIsReady() {
+    if (localReady) return true;
+    if (!Hosting()) {
+        string s = "," + Together::LobbyData("fg_ready") + ",";
+        return s.findFirst("," + Together::OwnId() + ",") >= 0;
+    }
+    return HostIsReady(Together::OwnId());
+}
+
+void UpdateSync(double now) {
+    if (!InLobby()) {
+        if (holdStartActive) { Race::HoldStart(false); holdStartActive = false; }
+        return;
+    }
+    if (ActiveMode() == MODE_ELIMINATION && MatchState() == "idle") {
+        // Back in the lobby after an Elimination match: nobody is OUT any more.
+        localElimOut = false;
+        if (localRoundStatus == 2) localRoundStatus = 0;
+    }
+    string curNonce = Hosting() ? hostNonce : Together::LobbyData("fg_nonce");
+    if (curNonce != syncNonce) {
+        // A new round / map: ready states and the synchronized start belong to the old round.
+        if (Hosting()) {
+            hostReadyIds.resize(0);
+            publishedReady = "";
+            publishedNeed = -1;
+            PublishHostReady();
+            Together::SetLobbyData("fg_go", "");
+        }
+        hostSyncActive = false;
+        hostGoAt = -1;
+        hostGSends = 0;
+        hostGNextAt = -1;
+        localReady = false;
+        pendingReadyMsg = "";
+        syncArmed = false;
+        syncReqOk = false;
+        syncGiveUpAt = -1;
+        syncSawGoAt = -1;
+        syncHandledGo = "";
+        holdReleasedForRound = false;
+        syncNonce = curNonce;
+    }
+    if (!Hosting() && pendingReadyMsg != "") {
+        if (SendRaw(pendingReadyMsg)) pendingReadyMsg = "";
+    }
+    bool nonCasual = ActiveMode() != MODE_CASUAL;
+    bool pending = MatchState() == "pending";
+    if (!pending) hostSyncActive = false;
+    if (Hosting() && pending && nonCasual) {
+        // Drop ready flags of players who left (or are OUT spectators this match).
+        bool changed = false;
+        for (int i = int(hostReadyIds.length()) - 1; i >= 0; i--) {
+            bool found = false;
+            for (uint j = 0; j < memberIds.length(); j++) if (memberIds[j] == hostReadyIds[i]) { found = true; break; }
+            if (!found || MemberEliminated(hostReadyIds[i])) { hostReadyIds.removeAt(i); changed = true; }
+        }
+        if (changed) publishedReady = "";
+        PublishHostReady();
+        if (!hostSyncActive) {
+            if (HostAllReady()) HostBeginSyncStart();
+        } else if (hostGSends < 4 && now >= hostGNextAt && now < hostGoAt - 0.3) {
+            // Send the go signal a few times; a client only takes the first one.
+            double leftMs = (hostGoAt - now) * 1000.0;
+            if (leftMs < 100.0) leftMs = 100.0;
+            string msg = LOBBY_MARK + "|G|" + hostNonce + "|" + int(leftMs);
+            if (SendRaw(msg)) { hostGSends++; hostGNextAt = now + 0.14; }
+            else hostGNextAt = now + 0.01;
+        }
+    }
+    // Guests: if the go message was dropped, the host's lobby data fg_go still says to start.
+    if (!Hosting() && pending && nonCasual && !syncArmed && !syncReqOk && !LocalElimSpectator()) {
+        string go = Together::LobbyData("fg_go");
+        if (go != "" && go == curNonce) {
+            if (syncSawGoAt < 0) syncSawGoAt = now;
+            else if (now - syncSawGoAt > READY_FALLBACK_DELAY) {
+                syncHandledGo = go;
+                ArmSyncStart(now + 1.2);
+            }
+        } else syncSawGoAt = -1;
+    }
+    // At the go time every racer starts the unranked race (Race::StartUnranked), within message latency of each other.
+    if (syncArmed) {
+        if (LocalElimSpectator() || !pending || !nonCasual) {
+            syncArmed = false;
+        } else if (now >= syncGoAt) {
+            if (Race::OnTrack() && Race::StartUnranked()) {
+                syncArmed = false;
+                syncReqOk = true;
+                Log::Info("BALLASTLIVE sync start fired (phase=" + Race::Phase() + ") at " + formatFloat(now - syncGoAt, "", 0, 3) + "s after go");
+            } else if (now >= syncGiveUpAt) {
+                syncArmed = false;
+                holdReleasedForRound = true;
+                if (holdStartActive) { Race::HoldStart(false); holdStartActive = false; }
+                Notice("Could not start automatically - press Play in the game.");
+            }
+        }
+    }
+    // Keep the pre-race Play menu hidden while waiting / counting down, so nobody can start early.
+    // Eliminated spectators keep it hidden for the whole round: they never get Play again this match.
+    bool onStartScreen = localPhase == PHASE_PLAYING && Race::OnTrack() && Race::Phase() == 0;
+    bool elimSpec = LocalElimSpectator();
+    string msNow = MatchState();
+    bool wantHold = onStartScreen && !holdReleasedForRound &&
+        ((pending && nonCasual) || (elimSpec && msNow != "idle"));
+    if (wantHold) {
+        if (!holdStartActive && Race::HoldStart(true)) holdStartActive = true;
+    } else if (holdStartActive) {
+        Race::HoldStart(false);
+        holdStartActive = false;
+    }
+}
+
+void RefreshReadyUi(double now) {
+    if (readyWindow is null) return;
+    bool inLobby = InLobby();
+    string mode = ActiveMode();
+    string ms = MatchState();
+    bool elimSpec = LocalElimSpectator();
+    // OUT spectators get no Ready Up panel (the host keeps it to run the next round).
+    bool show = inLobby && mode != MODE_CASUAL && ms == "pending" && localPhase == PHASE_PLAYING && Race::OnTrack() && Race::Phase() == 0 &&
+                VoteNonce() == "" && (!elimSpec || Hosting());
+    if (readyWindow.visible != show) readyWindow.visible = show;
+    if (!show) return;
+    string titleText = (mode == MODE_COMPETITIVE ? "Competitive" : ("Elimination   Round " + ActiveRound() + "/" + ActiveRounds())) + "   -   Ready Up";
+    string status = "";
+    bool counting = syncArmed || (Hosting() && hostSyncActive);
+    if (counting && !elimSpec) {
+        double at = syncArmed ? syncGoAt : hostGoAt;
+        int secsLeft = int(Math::ceil(at - now));
+        if (secsLeft < 0) secsLeft = 0;
+        status = "Starting in " + secsLeft + "s - everyone's Play fires together.";
+    } else if (elimSpec) {
+        if (counting) {
+            double at = syncArmed ? syncGoAt : hostGoAt;
+            int secsLeft = int(Math::ceil(at - now));
+            if (secsLeft < 0) secsLeft = 0;
+            status = "You are OUT - spectating in free camera.\nStarting in " + secsLeft + "s - the racers' Play fires together.";
+        } else {
+            status = "You are OUT - spectating in free camera.\nReady " + ReadyCount() + "/" + ReadyTotal() + " racers ready.\nStart Now begins the round, or it starts automatically when all racers are ready.";
+        }
+    } else {
+        status = "Ready " + ReadyCount() + "/" + ReadyTotal() + (LocalIsReady() ? "   (you are ready)" : "") + "\n";
+        if (Hosting()) status += "Starts automatically when everyone is ready. Start Now begins with whoever is ready.";
+        else status += "Click Ready when you are on the start screen. Everyone's Play fires together after the host's 3s countdown.";
+    }
+    if (readyTitleText.text != titleText) readyTitleText.text = titleText;
+    if (readyStatusText.text != status) readyStatusText.text = status;
+    bool showReady = !counting && !LocalIsReady() && !elimSpec;
+    if (readyButton.visible != showReady) readyButton.visible = showReady;
+    bool showForce = Hosting() && !hostSyncActive;
+    if (forceStartButton.visible != showForce) forceStartButton.visible = showForce;
+}
+
 void ClearLobbyRuntime() {
+    ResetSyncState();
     ClearGhosts();
     StopReplay();
     ResetBlobs();
@@ -1205,11 +1922,6 @@ void ClearLobbyRuntime() {
     resultsAt = -100;
     pendingVoteMsg = "";
     myVoteIndex = -1;
-    compFalseStart = false;
-    compCarryRun = -1;
-    compGrace = false;
-    compGraceRun = -1;
-    pendingRaceActiveAt = -1;
     compStartAt = -100;
     playlistKind.resize(0);
     playlistId.resize(0);
@@ -1218,6 +1930,11 @@ void ClearLobbyRuntime() {
     steamQuery = -1;
     fallbackIndex = 0;
     if (workshopDetailsQuery >= 0) { Workshop::Forget(workshopDetailsQuery); workshopDetailsQuery = -1; }
+    if (randomQuery >= 0) { Workshop::Forget(randomQuery); randomQuery = -1; randomPoolState = 0; }
+    CancelRandomNewSearch();
+    randomNewPage = 1;
+    pendingNewReply = "";
+    lastNewMapReplyNonce = "";
     workshopPreviewKey = "";
     workshopPreviewPath = "";
     imageForKind = "";
@@ -1233,8 +1950,12 @@ void UpdateLobbyPresence(double now) {
         ClearLobbyRuntime();
         trackedLobbyId = lid;
         lastMembersSync = -100;
-        if (lid != "") { noticeUntil = 0; notice = ""; Log::Info("BALLASTLIVE joined lobby " + lid); }
-        else Log::Info("BALLASTLIVE left lobby");
+        if (lid != "") {
+            noticeUntil = 0;
+            notice = "";
+            Log::Info("BALLASTLIVE joined lobby " + lid);
+            RefreshMyLook();
+        } else Log::Info("BALLASTLIVE left lobby");
     }
     if (InLobby()) {
         EnsureHostData();
@@ -1245,6 +1966,7 @@ void UpdateLobbyPresence(double now) {
 
 void HostStart() {
     if (!Hosting()) return;
+    CancelRandomNewSearch();
     if (selKind == "" || selId == "") { Notice("Pick a track first."); return; }
     string mode = hostMode;
     if (mode == MODE_ELIMINATION) {
@@ -1296,12 +2018,8 @@ void HostStart() {
     blobStartedThisMatch = false;
     matchRunning = false;
     lastMatchStateSeen = "";
-    compFalseStart = false;
-    compCarryRun = -1;
-    compGrace = false;
-    compGraceRun = -1;
-    pendingRaceActiveAt = -1;
     compStartAt = -100;
+    ResetSyncState();
     PublishTrack();
     PublishRules();
     PublishMatch();
@@ -1339,37 +2057,18 @@ void OnMatchRunning(double now) {
     bestReplay = "";
     blobStartedThisMatch = false;
     resultsAt = -100;
-    compGrace = false;
-    compGraceRun = -1;
-    compFalseStart = false;
-    compCarryRun = -1;
-    if (mode == MODE_COMPETITIVE && !Hosting()) {
-        // The host's Play starts the shared clock. A guest who was already racing (or had already
-        // finished) well before that gets no head start: that run is ignored until a new one begins.
-        if (Race::OnTrack() && (Race::IsActive() || Race::IsComplete())) {
-            double early = pendingRaceActiveAt > 0 ? (now - pendingRaceActiveAt) : 10.0;
-            if (early > 1.0) {
-                compFalseStart = true;
-                compCarryRun = Race::RunId();
-                Notice("False start: you pressed Play before the clock started. This run won't count - press Backspace to restart.");
-                Log::Info("BALLASTLIVE competitive false start run=" + compCarryRun + " early=" + formatFloat(early, "", 0, 2));
-            }
-        }
-    }
-    pendingRaceActiveAt = -1;
     ResetBlobs();
     StopReplay();
     matchStartLocal = now;
     if (mode == MODE_COMPETITIVE) {
-        // After the host presses Play, wait 3 seconds before the shared clock starts, so the others
-        // have time to press Play on the start screen and the race begins together.
-        compStartAt = now + 3.0;
-        compDeadline = compStartAt + double(ActiveLimit());
+        // Synchronized start: the countdown already ran before Play, so the shared clock starts with the race.
+        compStartAt = now;
+        compDeadline = now + double(ActiveLimit());
     } else {
         compStartAt = -100;
         compDeadline = -100;
     }
-    Log::Info("BALLASTLIVE match running mode=" + mode + " round=" + ActiveRound() + " elimOut=" + (localElimOut ? "1" : "0") + " falseStart=" + (compFalseStart ? "1" : "0") + " startIn=" + (mode == MODE_COMPETITIVE ? "3.0" : "0"));
+    Log::Info("BALLASTLIVE match running mode=" + mode + " round=" + ActiveRound() + " elimOut=" + (localElimOut ? "1" : "0") + " phase=" + Race::Phase());
 }
 
 void SyncMatchState(double now) {
@@ -1388,36 +2087,14 @@ void SyncMatchState(double now) {
             StopReplay();
             if (ms == "results") {
                 resultsAt = now;
-                string emode = ActiveMode();
-                if (emode == MODE_COMPETITIVE) {
-                    // Only a run that was already under way when time ran out may still finish and count.
-                    // Someone waiting on the Press Play screen gets no free run after time-up.
-                    compGrace = false;
-                    int rid = Race::RunId();
-                    if (prev == "running" && !compFalseStart && Race::IsActive() && !Race::IsComplete() && rid >= 0) {
-                        compGrace = true;
-                        compGraceRun = rid;
-                    }
-                    if (!blobStartedThisMatch) StartSendingOwnBlob();
-                    Log::Info("BALLASTLIVE competitive results grace=" + (compGrace ? "1" : "0") + " run=" + compGraceRun);
-                }
+                // Competitive is strict: once time is up, unfinished runs do not count.
+                if (ActiveMode() == MODE_COMPETITIVE && !blobStartedThisMatch) StartSendingOwnBlob();
             }
         }
     }
 }
 
 bool CaptureCompFinish() {
-    if (compFalseStart) {
-        int rid0 = Race::RunId();
-        if (!Race::IsComplete() && rid0 >= 0 && rid0 != compCarryRun) {
-            compFalseStart = false;
-            compCarryRun = -1;
-            Log::Info("BALLASTLIVE competitive false start cleared - new run " + rid0);
-        } else {
-            if (Race::IsComplete()) localFinishedCaptured = true;
-            return false;
-        }
-    }
     if (!Race::IsComplete()) {
         localFinishedCaptured = false;
         return false;
@@ -1431,37 +2108,14 @@ bool CaptureCompFinish() {
     if (localBest > 0 && t >= localBest) return false;
     localBest = t;
     bestReplay = Runs::Replay(0);
-    Log::Info("BALLASTLIVE competitive finish " + formatFloat(t, "", 0, 3) + " best=" + formatFloat(localBest, "", 0, 3) + (MatchState() == "results" ? " (after time, run in progress at time-up)" : ""));
+    Log::Info("BALLASTLIVE competitive finish " + formatFloat(t, "", 0, 3) + " best=" + formatFloat(localBest, "", 0, 3));
     return true;
 }
 
 void UpdateLocalMatch(double now) {
     string mode = ActiveMode();
     if (mode == MODE_COMPETITIVE) {
-        string ms = MatchState();
-        if (ms == "running") {
-            CaptureCompFinish();
-        } else if (ms == "results" && compGrace) {
-            if (Race::IsComplete()) {
-                bool improved = CaptureCompFinish();
-                if (localFinishedCaptured) {
-                    if (improved) {
-                        // The run that was under way at time-up just finished: tell everyone the new
-                        // best time and share its replay.
-                        lastTelemetryAt = -100;
-                        StartSendingOwnBlob();
-                        Notice("Finished in " + formatFloat(localBest, "", 0, 3) + " - added to the results!");
-                    }
-                    compGrace = false;
-                }
-            } else {
-                int rid = Race::RunId();
-                if (rid >= 0 && rid != compGraceRun) {
-                    compGrace = false;      // restarted instead of finishing the run that was under way
-                    Log::Info("BALLASTLIVE competitive grace ended (new run " + rid + ")");
-                }
-            }
-        }
+        if (MatchState() == "running") CaptureCompFinish();
         return;
     }
     if (!matchRunning || MatchState() != "running") return;
@@ -1504,7 +2158,10 @@ void UpdateLocalMatch(double now) {
             localRoundStatus = 2;
             localElimOut = true;
             localBest = 0;
-            Notice("Out! You are eliminated - spectating the rest of the match.");
+            // Tell the others right away, before the ball is hidden and the free camera takes over (no ball to read then).
+            lastTelemetryAt = -100.0;
+            SendTelemetry(now);
+            Notice("Out! You are eliminated - spectating in free camera for the rest of the match.");
             Log::Info("BALLASTLIVE elimination OUT round=" + ActiveRound());
         }
     }
@@ -1535,7 +2192,10 @@ void HostEndElimRound() {
 void UpdateHostMatch(double now) {
     if (!Hosting()) return;
     if (hostMatch == "pending" && hostMode != MODE_CASUAL) {
-        if (localPhase == PHASE_PLAYING && Race::OnTrack() && (Race::IsActive() || Race::IsComplete())) {
+        bool raceOn = localPhase == PHASE_PLAYING && Race::OnTrack() && (Race::IsActive() || Race::IsComplete());
+        // An eliminated host never presses Play: the game countdown after the racers' Play (go + 1.25s) starts the round.
+        bool hostOutStart = hostMode == MODE_ELIMINATION && localElimOut && hostSyncActive && hostGoAt > 0 && now >= hostGoAt + ELIM_START_DELAY;
+        if (raceOn || hostOutStart) {
             SetHostMatch("running");
             Notice(hostMode == MODE_COMPETITIVE ? "Timer started!" : "Round started!");
         }
@@ -1565,6 +2225,8 @@ void HandleTelemetry(FriendGhost@ g, array<string>@ p, double now) {
     double x = parseFloat(p[6]), y = parseFloat(p[7]), z = parseFloat(p[8]);
     double vx = parseFloat(p[9]), vy = parseFloat(p[10]), vz = parseFloat(p[11]);
     if (!Finite(x) || !Finite(y) || !Finite(z) || !Finite(vx) || !Finite(vy) || !Finite(vz)) return;
+    double el = parseFloat(p[5]);
+    g.elapsed = Finite(el) && el > 0 ? el : 0;
     bool sameTrack = g.hasPos && g.trackHash == p[3] && g.lastRecv > 0 && (now - g.lastRecv) < 0.6;
     if (sameTrack) {
         double curX, curY, curZ;
@@ -1597,6 +2259,7 @@ void HandleTelemetry(FriendGhost@ g, array<string>@ p, double now) {
     g.hasPos = true;
     g.errNonce = "";
     g.errText = "";
+    if (!showTrails) return;
     g.trail.insertLast(x);
     g.trail.insertLast(y);
     g.trail.insertLast(z);
@@ -1758,6 +2421,24 @@ void ReceiveMessages(double now) {
             g.errText = p[3];
         } else if (p[1] == "V" && p.length() >= 4) {
             if (Hosting() && p[2] == hostVote) HostRecordVote(from, int(parseInt(p[3])));
+        } else if (p[1] == "L" && p.length() >= 3) {
+            string raw = Data::Unpack(p[2]);
+            if (raw != "" && raw != g.look) g.look = raw;
+        } else if (p[1] == "R" && p.length() >= 3) {
+            if (Hosting() && hostMatch == "pending" && p[2] == hostNonce) HostMarkReady(from);
+        } else if (p[1] == "G" && p.length() >= 4) {
+            if (!Hosting() && p[2] != "" && p[2] == Together::LobbyData("fg_nonce") && !syncArmed && !syncReqOk &&
+                MatchState() == "pending" && ActiveMode() != MODE_CASUAL) {
+                double lead = parseFloat(p[3]) / 1000.0;
+                if (!Finite(lead) || lead < 0.0) lead = 0.0;
+                if (lead > SYNC_LEAD + 2.0) lead = SYNC_LEAD;
+                syncHandledGo = p[2];
+                ArmSyncStart(now + lead);
+            }
+        } else if (p[1] == "NQ" && p.length() >= 4) {
+            if (!Hosting()) HandleNewMapQuery(p, now);
+        } else if (p[1] == "NR" && p.length() >= 4) {
+            if (Hosting()) HandleNewMapReply(from, p);
         } else if (p[1] == "B" || p[1] == "C" || p[1] == "Z") {
             HandleBlobMessage(from, p, now);
         }
@@ -1879,9 +2560,7 @@ bool TelemetryAllowed() {
     if (!InLobby()) return false;
     if (Voting()) return false;
     string ms = MatchState();
-    if (ms == "replay") return false;
-    // Competitive results stay open to late finishes, so keep reporting best times until the host moves on.
-    if (ms == "results" && ActiveMode() != MODE_COMPETITIVE) return false;
+    if (ms == "results" || ms == "replay") return false;
     return true;
 }
 
@@ -1914,6 +2593,36 @@ void SendTelemetry(double now) {
     }
 }
 
+// Approximate glyph width in units of the font size for the game's CocogoosePro font.
+double GlyphUnits(const string &in ch) {
+    if (ch == " ") return 0.70;
+    if ("ilIjtf.,:;'!|".findFirst(ch) >= 0) return 0.50;
+    if ("()[]".findFirst(ch) >= 0) return 0.65;
+    if (ch == "-") return 0.75;
+    if ("mwMW".findFirst(ch) >= 0) return 1.45;
+    if (ch == "r") return 0.78;
+    if (ch == "s") return 0.92;
+    if ("abcdefghijklmnopqrstuvwxyz".findFirst(ch) >= 0) return 1.02;
+    return 1.15;                                    // uppercase, digits and other ASCII
+}
+
+// Pixel width of a player name drawn at the label font size (13). UTF-8 multibyte characters count once.
+double MeasureName(const string &in name) {
+    double units = 0;
+    uint i = 0;
+    uint n = name.length();
+    while (i < n) {
+        uint c = name[i];
+        if (c >= 0xF0) { units += 2.6; i += 4; }        // 4-byte (emoji etc.)
+        else if (c >= 0xE0) { units += 2.1; i += 3; }   // 3-byte (CJK etc.)
+        else if (c >= 0xC0) { units += 1.25; i += 2; }  // 2-byte (accented)
+        else if (c >= 0x80) { i += 1; }                 // stray continuation byte
+        else { units += GlyphUnits(name.substr(i, 1)); i += 1; }
+    }
+    // Label font is 13; window units are 1920x1080 viewport units (0.75 of a 2560x1440 pixel).
+    return units * 13.0 * 0.75;
+}
+
 void UpdateGhostVisuals(double now) {
     string ms = MatchState();
     bool liveAllowed = InLobby() && !Voting() && ms != "results" && ms != "replay";
@@ -1924,7 +2633,7 @@ void UpdateGhostVisuals(double now) {
         }
         return;
     }
-    bool elim = ActiveMode() == MODE_ELIMINATION && ms == "running";
+    bool elim = ActiveMode() == MODE_ELIMINATION && (ms == "running" || ms == "pending");
     int slot = 0;
     for (uint i = 0; i < ghosts.length(); i++) {
         FriendGhost@ g = ghosts[i];
@@ -1938,20 +2647,52 @@ void UpdateGhostVisuals(double now) {
         GhostPos(g, now, x, y, z);
         double r, gg, b;
         Palette(g.color, r, gg, b);
-        if (g.ballId == 0) g.ballId = Draw::Ball(34.0, float(r), float(gg), float(b), true);
-        if (g.ballId != 0) {
-            Draw::Move(g.ballId, x, y, z);
-            if (!g.showing) Draw::Show(g.ballId, true);
+        // Ball: the game's real player ball in the friend's own look once their look token has arrived,
+        // with a plain coloured sphere (same radius) as the fallback.
+        if (g.ballId != 0 && g.ballLook != g.look) {
+            Draw::Remove(g.ballId);
+            g.ballId = 0;
+            g.ballLook = "";
+            g.ballIsLive = false;
+            g.labelHidden = false;
+            g.showing = false;
         }
-        if (g.trailId != 0 && !g.showing) Draw::Show(g.trailId, true);
-        g.showing = true;
+        if (g.ballId == 0) {
+            g.ballLook = g.look;
+            g.ballIsLive = false;
+            g.labelHidden = false;
+            if (g.look != "") {
+                int lb = Ghosts::LiveBall(g.look, g.name, true, false);
+                if (lb != 0) {
+                    g.ballId = lb;
+                    g.ballIsLive = true;
+                }
+            }
+            // Same radius as the game's player ball (its Sphere: 50 x 0.95 = 47.5).
+            if (g.ballId == 0) g.ballId = Draw::Ball(47.5, float(r), float(gg), float(b), true);
+            g.showing = false;
+        }
+        if (g.ballId != 0) {
+            if (!g.showing) Draw::Show(g.ballId, true);
+            if (g.ballIsLive) {
+                // We draw our own coloured, dynamic-width name tag, so hide the ball's own tag.
+                if (!g.labelHidden && Ghosts::ShowBallName(g.ballId, false)) g.labelHidden = true;
+                Ghosts::MoveLiveBall(g.ballId, x, y, z, g.velX, g.velY, g.velZ);
+            } else {
+                Draw::Move(g.ballId, x, y, z);
+            }
+            if (g.trailId != 0 && !g.showing) Draw::Show(g.trailId, true);
+            g.showing = true;
+        }
         float sx = 0, sy = 0;
-        if (Camera::Project(x, y, z + 52.0, sx, sy) && slot < int(labelWindows.length())) {
+        if (Camera::Project(x, y, z + 70.0, sx, sy) && slot < int(labelWindows.length())) {
             UI::Window@ lw = labelWindows[slot];
             UI::Text@ lt = labelTexts[slot];
-            if (!lw.visible) lw.visible = true;
-            lw.SetRect(float(sx - 90.0), float(sy - 30.0), 180.0f, 24.0f);
             if (lt.text != g.name) lt.text = g.name;
+            if (g.nameWidth < 0) g.nameWidth = MeasureName(g.name);
+            float boxW = float(g.nameWidth + 14.0);
+            if (!lw.visible) lw.visible = true;
+            lw.SetRect(float(sx) - boxW * 0.5, float(sy - 30.0), boxW, 24.0f);
             if (labelColors[slot] != g.color) {
                 lt.SetColor(float(r), float(gg), float(b), 1.0f);
                 labelColors[slot] = g.color;
@@ -1964,6 +2705,88 @@ void UpdateGhostVisuals(double now) {
     }
 }
 
+// --- Spectator follow-cam: in Elimination, finished or OUT players watch the leading racer. ---
+void ReleaseSpectatorCamera() {
+    if (camManual && Camera::IsTaken()) Camera::Release();
+    camManual = false;
+    camTargetId = "";
+    camTargetName = "";
+    camHasPos = false;
+}
+
+void UpdateSpectatorCamera(double now, double dt) {
+    // Finished racers watch the leader through the plugin camera; OUT players are in the game's own free camera.
+    bool spectating = InLobby() && ActiveMode() == MODE_ELIMINATION && MatchState() == "running" && localRoundStatus == 1 && !Voting() && Race::OnTrack();
+    if (!spectating) { ReleaseSpectatorCamera(); return; }
+    // Pick the racer furthest along: highest checkpoint, then longest uninterrupted run.
+    int best = -1;
+    double bestCp = -1e9, bestElapsed = -1e9;
+    for (uint i = 0; i < ghosts.length(); i++) {
+        FriendGhost@ g = ghosts[i];
+        if (g.roundStatus != 0 || g.state != 1) continue;           // only racers still going this round
+        if (!g.hasPos || myTrackHash == "" || g.trackHash != myTrackHash) continue;
+        if (now - g.lastRecv > STALE_SECONDS) continue;
+        double cpv = double(g.cp);
+        double elv = g.elapsed;
+        if (best < 0 || cpv > bestCp || (cpv == bestCp && elv > bestElapsed)) {
+            best = int(i);
+            bestCp = cpv;
+            bestElapsed = elv;
+        }
+    }
+    if (best < 0) { ReleaseSpectatorCamera(); return; }
+    FriendGhost@ t = ghosts[best];
+    if (!camManual) {
+        if (!Camera::Take()) return;                                // another plugin has the camera
+        camManual = true;
+        camHasPos = false;
+    }
+    if (camTargetId != t.id) {
+        camTargetId = t.id;
+        camHasPos = false;
+    }
+    camTargetName = t.name;
+    double px, py, pz;
+    GhostPos(t, now, px, py, pz);
+    double vx = t.velX, vy = t.velY;
+    double sp = Math::sqrt(vx * vx + vy * vy);
+    if (sp > 60.0) camYaw = Math::atan2(vy, vx) * 180.0 / 3.14159265;
+    double yr = camYaw * 3.14159265 / 180.0;
+    double fx = Math::cos(yr), fy = Math::sin(yr);
+    double lx = px + fx * 60.0, ly = py + fy * 60.0, lz = pz + 30.0;
+    double dx = px - fx * 440.0, dy = py - fy * 440.0, dz = pz + 240.0;
+    double clear = 1.0;
+    if (Camera::Sweep(lx, ly, lz, dx, dy, dz, 24.0, clear) && clear < 1.0) {
+        double f = clear * 0.92;
+        if (f < 0.18) f = 0.18;
+        dx = lx + (dx - lx) * f;
+        dy = ly + (dy - ly) * f;
+        dz = lz + (dz - lz) * f;
+    }
+    double a = dt;
+    if (a < 0.0) a = 0.0;
+    if (a > 0.1) a = 0.1;
+    if (!camHasPos) {
+        camX = dx; camY = dy; camZ = dz;
+        camLookX = lx; camLookY = ly; camLookZ = lz;
+        camHasPos = true;
+    } else {
+        double k = 1.0 - Math::pow(0.36787944, a / 0.11);
+        double kl = 1.0 - Math::pow(0.36787944, a / 0.05);
+        camX += (dx - camX) * k;
+        camY += (dy - camY) * k;
+        camZ += (dz - camZ) * k;
+        camLookX += (lx - camLookX) * kl;
+        camLookY += (ly - camLookY) * kl;
+        camLookZ += (lz - camLookZ) * kl;
+    }
+    double ldx = camLookX - camX, ldy = camLookY - camY, ldz = camLookZ - camZ;
+    double horiz = Math::sqrt(ldx * ldx + ldy * ldy);
+    double yaw = Math::atan2(ldy, ldx) * 180.0 / 3.14159265;
+    double pitch = Math::atan2(ldz, horiz) * 180.0 / 3.14159265;
+    Camera::Set(camX, camY, camZ, pitch, yaw, 88.0);
+}
+
 void HandleUiInput(double now) {
     if (menuButton.Clicked() || footerButton.Clicked() || Input::Pressed(Input::F7)) {
         window.visible = !window.visible;
@@ -1973,6 +2796,7 @@ void HandleUiInput(double now) {
         window.visible = false;
         rosterChanged = true;
     }
+    if (trailToggleButton.Clicked()) SetShowTrails(!showTrails);
     string state = Together::LobbyState();
     bool trying = state == "creating" || state == "joining";
     if (createButton.Clicked() && !InLobby() && !trying) {
@@ -2030,6 +2854,7 @@ void HandleUiInput(double now) {
             hostRound = 0;
             hostElimRoundDone = false;
             hostMatch = "idle";
+            ResetSyncState();
             PublishRules();
             PublishMatch();
             Notice("Mode: Casual");
@@ -2039,6 +2864,7 @@ void HandleUiInput(double now) {
             hostRound = 0;
             hostElimRoundDone = false;
             hostMatch = "idle";
+            ResetSyncState();
             PublishRules();
             PublishMatch();
             Notice("Mode: Competitive");
@@ -2048,6 +2874,7 @@ void HandleUiInput(double now) {
             hostRound = 0;
             hostElimRoundDone = false;
             hostMatch = "idle";
+            ResetSyncState();
             PublishRules();
             PublishMatch();
             Notice("Mode: Elimination");
@@ -2094,6 +2921,8 @@ void HandleUiInput(double now) {
             }
         }
         if (nextOfficialButton.Clicked()) SelectOfficialNext();
+        if (randomTrackButton.Clicked()) RequestRandomTrack();
+        if (randomNewButton.Clicked()) RequestRandomNewTrack();
         if ((workshopSelectButton.Clicked() || workshopInput.Submitted())) SelectWorkshop();
         if (workshopListButton.Clicked()) OpenWorkshopPicker();
         if (startButton.Clicked() && hostPhase != "loading" && !Voting() && hostMatch == "idle") HostStart();
@@ -2111,6 +2940,7 @@ void HandleUiInput(double now) {
             localElimOut = false;
             localBest = -1;
             matchRunning = false;
+            ResetSyncState();
             hostVote = "";
             hostCandCount = 0;
             PublishPhase("lobby", "");
@@ -2217,6 +3047,7 @@ void HandleUiInput(double now) {
                 localElimOut = false;
                 localBest = -1;
                 matchRunning = false;
+                ResetSyncState();
                 for (uint i = 0; i < ghosts.length(); i++) { ghosts[i].elimOut = false; ghosts[i].roundStatus = 0; ghosts[i].bestTime = 0; }
                 PublishPhase("lobby", "");
                 PublishMatch();
@@ -2227,6 +3058,8 @@ void HandleUiInput(double now) {
             }
         }
     }
+    if (forceStartButton.Clicked() && Hosting() && hostMatch == "pending" && !hostSyncActive) HostBeginSyncStart();
+    if (readyButton.Clicked() && readyWindow.visible) MarkLocalReady();
     if (rosterChanged) lastRosterAt = -100;
 }
 
@@ -2314,6 +3147,33 @@ void HandleGlobalTimers(double now) {
         if (st == "done" || st.findFirst("error") == 0) {
             Workshop::Forget(workshopDetailsQuery);
             workshopDetailsQuery = -1;
+        }
+    }
+    if (randomQuery >= 0) {
+        string st = Workshop::State(randomQuery);
+        if (st == "done") {
+            int q = randomQuery;
+            randomQuery = -1;
+            randomWsIds.resize(0);
+            randomWsTitles.resize(0);
+            int cnt = Workshop::Count(q);
+            for (int i = 0; i < cnt; i++) {
+                string id = Workshop::Id(q, i);
+                string t = id != "" ? Workshop::Title(id) : "";
+                if (id == "" || t == "") continue;
+                randomWsIds.insertLast(id);
+                randomWsTitles.insertLast(t);
+            }
+            Workshop::Forget(q);
+            randomPoolState = 2;
+            PickRandomTrack();
+        } else if (st.findFirst("error") == 0) {
+            Workshop::Forget(randomQuery);
+            randomQuery = -1;
+            randomWsIds.resize(0);
+            randomWsTitles.resize(0);
+            randomPoolState = 2;
+            PickRandomTrack();
         }
     }
 }
@@ -2550,8 +3410,8 @@ void RefreshResults(double now) {
     for (uint i = 0; i < memberIds.length(); i++) if (StatusFor(memberIds[i]) == 1) alive++;
     bool elimMore = false;
     if (mode == MODE_COMPETITIVE) {
-        string rep = expected > 0 ? ("Best-run replays: " + ready + "/" + expected + " shared.") : "No finished runs yet.";
-        status = "Time is up! Runs already in progress at time-up can still finish. " + rep;
+        string rep = expected > 0 ? ("Best-run replays: " + ready + "/" + expected + " shared.") : "No finished runs to replay.";
+        status = "Time is up! " + rep;
         if (!host) status += " Waiting for the host.";
     } else {
         bool matchOver = ElimMatchOver(alive);
@@ -2577,16 +3437,18 @@ void RefreshHud(double now) {
     string title = "";
     string body = "";
     if (mode == MODE_COMPETITIVE) {
+        int ph = Race::OnTrack() ? Race::Phase() : -1;
         if (ms == "replay") {
             title = "Best Runs Preview";
         } else if (ms == "pending") {
-            title = host ? "Competitive   You press Play - 3s head start, then the clock starts" : "Competitive   waiting for the host to start";
-        } else if (now < compStartAt) {
-            int secs = int(Math::ceil(compStartAt - now));
-            if (secs < 1) secs = 1;
-            title = "Competitive   starting in " + secs + "s";
-            if (compFalseStart) title += "   false start - press Backspace to restart";
-            else if (!Race::IsActive() && !Race::IsComplete()) title += "   press Play!";
+            title = "Competitive   ";
+            if (ph == 1) title += "get ready...";
+            else if (ph == 2) title += "GO!";
+            else if (syncArmed) {
+                int s = int(Math::ceil(syncGoAt - now));
+                if (s < 1) s = 1;
+                title += "starting in " + s + "s";
+            } else title += "waiting for Ready (" + ReadyCount() + "/" + ReadyTotal() + ")";
         } else {
             double left = compDeadline - now;
             if (left < 0) left = 0;
@@ -2596,16 +3458,27 @@ void RefreshHud(double now) {
             string mm = "" + mins;
             string ss = rem < 10 ? "0" + rem : "" + rem;
             title = "Competitive   " + mm + ":" + ss + " left";
-            if (localBest > 0) title += "   your best " + formatFloat(localBest, "", 0, 3);
-            else if (compFalseStart) title += "   false start - press Backspace to restart";
-            else if (!Race::IsActive() && !Race::IsComplete()) title += "   press Play!";
+            if (ph == 1) title += "   get ready...";
+            else if (localBest > 0) title += "   your best " + formatFloat(localBest, "", 0, 3);
+            else if (ph == 0) title += "   press Play!";
         }
         body = CompRankingBody(true);
     } else if (mode == MODE_ELIMINATION) {
         title = "Elimination   Round " + ActiveRound() + "/" + ActiveRounds();
-        if (ms == "pending") title += host ? "   You press Play to start" : "   waiting for the host to start";
+        if (ms == "pending") {
+            int ph = Race::OnTrack() ? Race::Phase() : -1;
+            if (localElimOut) title += "   -   You are OUT (spectating)";
+            else if (ph == 1) title += "   get ready...";
+            else if (ph == 2) title += "   GO!";
+            else if (syncArmed || (host && hostSyncActive)) {
+                double at = syncArmed ? syncGoAt : hostGoAt;
+                int s = int(Math::ceil(at - now));
+                if (s < 1) s = 1;
+                title += "   starting in " + s + "s";
+            } else title += "   waiting for Ready (" + ReadyCount() + "/" + ReadyTotal() + ")";
+        }
         else if (localElimOut) title += "   -   You are OUT (spectating)";
-        else if (localRoundStatus == 1) title += "   -   Finished (" + formatFloat(localBest, "", 0, 3) + ")";
+        else if (localRoundStatus == 1) title += "   -   Finished (" + formatFloat(localBest, "", 0, 3) + ")" + (camTargetName != "" ? " - watching " + camTargetName : "");
         int count = int(memberIds.length());
         int shown = 0;
         for (int i = 0; i < count && shown < 8; i++) {
@@ -2660,7 +3533,7 @@ void Refresh(double now) {
         }
         if (Hosting()) {
             if (curPhase == "loading") help = "Loading map... waiting for everyone. You can continue without waiting.";
-            else if (ms == "pending") help = "On the start screen: press Play in the game to start the " + (mode == MODE_COMPETITIVE ? "timer." : "round.");
+            else if (ms == "pending") help = "Ready check: everyone clicks Ready on the start screen, then a 3s countdown starts the race for everyone together.";
             else if (ms == "running") help = "Match running. Live balls show friends on this track.";
             else if (ms == "results") help = "Results are on screen.";
             else help = "Pick a mode and track, then press Start to pull everyone in.";
@@ -2668,7 +3541,7 @@ void Refresh(double now) {
             string hv = Together::LobbyData("fg_v");
             if (hv != "" && hv != VERSION) help = "Version mismatch: host " + hv + ", you " + VERSION + ".\n";
             if (curPhase == "loading") help += "Host is loading the map...";
-            else if (ms == "pending") help += "On the start screen - waiting for the host to press Play.";
+            else if (ms == "pending") help += "Ready check: click Ready on the start screen; the race starts together after the host's countdown.";
             else if (ms == "running") help += "Match running on " + (mode == MODE_COMPETITIVE ? "Competitive" : mode == MODE_ELIMINATION ? "Elimination" : "Casual") + ".";
             else if (ms == "results") help += "Results are on screen.";
             else help += "Waiting for the host to choose a track and press Start.";
@@ -2779,6 +3652,8 @@ void Refresh(double now) {
     }
     bool showHostTrack = showHost && !Voting() && curPhase != "loading" && hostMatch == "idle";
     if (nextOfficialButton.visible != showHostTrack) nextOfficialButton.visible = showHostTrack;
+    if (randomTrackButton.visible != showHostTrack) randomTrackButton.visible = showHostTrack;
+    if (randomNewButton.visible != showHostTrack) randomNewButton.visible = showHostTrack;
     if (workshopInput.visible != showHostTrack) workshopInput.visible = showHostTrack;
     if (workshopSelectButton.visible != showHostTrack) workshopSelectButton.visible = showHostTrack;
     if (workshopListButton.visible != showHostTrack) workshopListButton.visible = showHostTrack;
@@ -2813,6 +3688,7 @@ void Refresh(double now) {
     bool resultsVis = inLobby && ms == "results" && !voteVis;
     if (resultsWindow.visible != resultsVis) resultsWindow.visible = resultsVis;
     if (resultsVis) RefreshResults(now);
+    RefreshReadyUi(now);
     if ((voteVis || resultsVis || (inLobby && ms == "replay")) && window.visible) window.visible = false;
     bool hudVis = inLobby && Race::OnTrack() &&
         ((mode != MODE_CASUAL && (ms == "pending" || ms == "running")) ||
@@ -2845,6 +3721,7 @@ void Main() {
 
     @window = UI::CreateWindow();
     StylePanel(window, 0.5f, 0.08f);
+    window.movable = true;
     @statusText = window.AddText("Ballest Live", 19);
     statusText.SetColor(0.76f, 1.0f, 0.12f, 1.0f);
     window.AddSpace(0);
@@ -2921,6 +3798,9 @@ void Main() {
     @workshopSelectButton = window.AddButton("Select Workshop");
     window.NewRow();
     @workshopListButton = window.AddButton("Installed Workshop Maps");
+    @randomTrackButton = window.AddButton("Random Track");
+    @randomNewButton = window.AddButton("Random New Map");
+    randomNewButton.SetTooltip("Pick a random workshop map nobody in the lobby has finished");
     window.NewRow();
     @startButton = window.AddButton("Start - Pull Everyone In");
     Highlight(startButton);
@@ -2928,16 +3808,28 @@ void Main() {
     @backButton = window.AddButton("Return to Lobby");
     @endRoundButton = window.AddButton("End Round");
     window.NewRow();
+    showTrails = Storage::Get("trailsOn", "true") != "false";
+    trailToggleLabel = showTrails ? "Trails: On" : "Trails: Off";
+    @trailToggleButton = window.AddButton(trailToggleLabel);
+    trailToggleButton.SetSize(150, 26);
+    trailToggleButton.SetTooltip("Show or hide the coloured trails behind friend balls (your own view)");
+    if (showTrails) Highlight(trailToggleButton); else Secondary(trailToggleButton);
+    window.NewRow();
     @detailText = window.AddText("", 13);
     detailText.SetWidth(480);
     detailText.SetWrap(true);
     window.NewRow();
 
     @workshopWindow = UI::CreateWindow();
-    workshopWindow.SetScreenSize(0.46f, 0.74f);
+    float screenW = 0, screenH = 0;
+    if (!UI::ScreenSize(screenW, screenH)) { screenW = 1920; screenH = 1080; }
+    float workshopW = screenW * 0.46f, workshopH = screenH * 0.74f;
+    workshopWindow.SetRect((screenW - workshopW) * 0.5f, (screenH - workshopH) * 0.5f, workshopW, workshopH);
     workshopWindow.SetFont(GAME_FONT, "Regular");
     workshopWindow.SetBackground(0.019f, 0.023f, 0.029f, 0.97f);
+    workshopWindow.SetPadding(16, 12);
     workshopWindow.SetBlocksClicks(true);
+    workshopWindow.movable = true;
     workshopWindow.zOrder = 140;
     workshopWindow.visible = false;
     workshopWindow.StartHeader();
@@ -2964,6 +3856,7 @@ void Main() {
 
     @voteWindow = UI::CreateWindow();
     StylePanel(voteWindow, 0.5f, 0.5f);
+    voteWindow.movable = true;
     voteWindow.SetBlocksClicks(true);
     voteWindow.zOrder = 150;
     voteWindow.visible = false;
@@ -2989,6 +3882,7 @@ void Main() {
 
     @resultsWindow = UI::CreateWindow();
     StylePanel(resultsWindow, 0.5f, 0.5f);
+    resultsWindow.movable = true;
     resultsWindow.SetBlocksClicks(true);
     resultsWindow.zOrder = 150;
     resultsWindow.visible = false;
@@ -3013,6 +3907,7 @@ void Main() {
     StylePanel(hudWindow, 0.02f, 0.03f);
     hudWindow.SetAnchor(0.02f, 0.03f);
     hudWindow.SetPivot(0.0f, 0.0f);
+    hudWindow.movable = true;
     hudWindow.SetBackground(0.019f, 0.023f, 0.029f, 0.74f);
     hudWindow.SetPadding(10, 5);
     hudWindow.SetBlocksClicks(false);
@@ -3025,6 +3920,24 @@ void Main() {
     hudBodyText.SetWidth(360);
     hudBodyText.SetWrap(true);
     hudWindow.NewRow();
+
+    @readyWindow = UI::CreateWindow();
+    StylePanel(readyWindow, 0.5f, 0.62f);
+    readyWindow.movable = true;
+    readyWindow.SetBlocksClicks(true);
+    readyWindow.zOrder = 145;
+    readyWindow.visible = false;
+    @readyTitleText = readyWindow.AddText("Ready Up", 20);
+    readyTitleText.SetColor(0.76f, 1.0f, 0.12f, 1.0f);
+    readyWindow.NewRow();
+    @readyStatusText = readyWindow.AddText("", 15);
+    readyStatusText.SetWidth(520);
+    readyStatusText.SetWrap(true);
+    readyWindow.NewRow();
+    @readyButton = readyWindow.AddButton("Ready");
+    Highlight(readyButton);
+    @forceStartButton = readyWindow.AddButton("Start Now");
+    readyWindow.NewRow();
 
     @menuButton = UI::AddMenuButton("ballest live");
     @footerButton = UI::AddFooterButton("ballest live");
@@ -3053,17 +3966,18 @@ void Update(float dt) {
     HandleUiInput(now);
     UpdateLobbyPresence(now);
     ReceiveMessages(now);
+    PumpLook(now);
     UpdateTrackCache();
     if (!Hosting()) UpdateFollow();
     UpdateLoading(now);
     CheckHostReady(now);
-    // Remember when a guest's race became active before the shared clock started (to spot false starts).
-    if (ActiveMode() == MODE_COMPETITIVE && MatchState() == "pending" && Race::OnTrack() && Race::IsActive() && pendingRaceActiveAt < 0)
-        pendingRaceActiveAt = now;
     SyncMatchState(now);
     UpdateLocalMatch(now);
     UpdateHostMatch(now);
+    UpdateElimSpectator();
+    UpdateSync(now);
     UpdateVote(now);
+    UpdateRandomNew(now);
     PumpBlob(now);
     UpdateReplay(now);
     if (Hosting() && hostPhase == "playing" && localPhase == PHASE_PLAYING && !Race::OnTrack() && UI::MainMenuShown() && hostMatch == "idle") {
@@ -3079,12 +3993,18 @@ void Update(float dt) {
     } else menuExitSince = -1;
     SendTelemetry(now);
     UpdateGhostVisuals(now);
+    UpdateSpectatorCamera(now, dt);
     Refresh(now);
-    bool modal = (workshopWindow !is null && workshopWindow.visible) || (voteWindow !is null && voteWindow.visible) || (resultsWindow !is null && resultsWindow.visible);
+    bool modal = (workshopWindow !is null && workshopWindow.visible) || (voteWindow !is null && voteWindow.visible) ||
+                 (resultsWindow !is null && resultsWindow.visible) || (readyWindow !is null && readyWindow.visible);
     UI::SetCursorVisible(window.visible || modal);
 }
 
 void OnDisabled() {
+    ApplyElimSpectator(false);
+    if (holdStartActive) { Race::HoldStart(false); holdStartActive = false; }
+    if (readyWindow !is null) readyWindow.visible = false;
+    ReleaseSpectatorCamera();
     ClearGhosts();
     StopReplay();
     Draw::Clear();
